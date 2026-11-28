@@ -1,12 +1,27 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { formatFileSizeMB, formatUploadTime, type VideoItem } from '../../shared/dance';
-import DialogModal from '../components/DialogModal.vue';
 import {
+  buildSongPathKey,
+  countPendingOps,
+  createEmptyUsbCatalog,
+  extractMediaExtension,
+  generateSongId,
+  sanitizeUsbFileName,
+  stripFileExtension,
+  type UsbCatalogDocument,
+  type UsbSongItem,
+} from '../../shared/usb-catalog';
+import DialogModal from '../components/DialogModal.vue';
+import UsbCatalogPanel from '../components/UsbCatalogPanel.vue';
+import {
+  CatalogConflictError,
   PinCancelledError,
   deleteVideos,
+  fetchUsbCatalog,
   fetchVideoList,
   requestDownloadUrl,
+  saveUsbCatalog,
   storageLimitGbRef,
 } from '../utils/api';
 import { promptForAccessPin } from '../utils/auth-modal';
@@ -28,6 +43,22 @@ const gateError = ref('');
 const videos = ref<VideoItem[]>([]);
 const loading = ref(false);
 const loadError = ref('');
+
+const activeTab = ref<'videos' | 'usb'>('videos');
+const usbCatalog = ref<UsbCatalogDocument>(createEmptyUsbCatalog());
+const usbLoading = ref(false);
+const queueingVideoKeys = ref<Set<string>>(new Set());
+
+const usbPendingCount = computed(() => countPendingOps(usbCatalog.value.songs));
+const queuedOrSyncedVideoFileKeys = computed(() => {
+  const set = new Set<string>();
+  for (const song of usbCatalog.value.songs) {
+    if (song.syncStatus === 'pending_delete') continue;
+    set.add(buildSongPathKey('', song.pendingFileName || song.fileName));
+    if (song.sourceVideoKey) set.add(song.sourceVideoKey);
+  }
+  return set;
+});
 
 const downloadingKeys = ref<Set<string>>(new Set());
 const batchDownloading = ref(false);
@@ -114,12 +145,29 @@ function triggerBrowserDownload(downloadUrl: string) {
   }, 120_000);
 }
 
+async function loadUsbCatalog(silent = false) {
+  usbLoading.value = true;
+  try {
+    usbCatalog.value = await fetchUsbCatalog();
+  } catch (err) {
+    if (!silent && !(err instanceof PinCancelledError)) {
+      showToast(`⚠️ 加载 U 盘曲库失败：${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  } finally {
+    usbLoading.value = false;
+  }
+}
+
 async function loadVideos() {
   loading.value = true;
   loadError.value = '';
   try {
-    const list = await fetchVideoList();
+    const [list, catalog] = await Promise.all([
+      fetchVideoList(),
+      fetchUsbCatalog().catch(() => usbCatalog.value),
+    ]);
     videos.value = list;
+    usbCatalog.value = catalog;
     pruneStaleDownloadedRecords(list);
     isVerified.value = true;
   } catch (err) {
@@ -144,8 +192,12 @@ async function handleUnlockAdmin() {
   gateError.value = '';
   setStoredPin(pin);
   try {
-    const list = await fetchVideoList();
+    const [list, catalog] = await Promise.all([
+      fetchVideoList(),
+      fetchUsbCatalog().catch(() => createEmptyUsbCatalog()),
+    ]);
     videos.value = list;
+    usbCatalog.value = catalog;
     pruneStaleDownloadedRecords(list);
     isVerified.value = true;
     gatePinInput.value = '';
@@ -163,9 +215,69 @@ function handleLockAdmin() {
   clearStoredPin();
   isVerified.value = false;
   videos.value = [];
+  usbCatalog.value = createEmptyUsbCatalog();
   gatePinInput.value = '';
   gateError.value = '';
   showToast('已退出登录并锁定管理端');
+}
+
+function isVideoInUsbOrQueue(video: VideoItem): boolean {
+  if (queuedOrSyncedVideoFileKeys.value.has(video.key)) return true;
+  const cleanFile = sanitizeUsbFileName(video.fileName, extractMediaExtension(video.fileName));
+  return queuedOrSyncedVideoFileKeys.value.has(buildSongPathKey('', cleanFile));
+}
+
+async function handleQueueVideoForUsb(video: VideoItem) {
+  if (queueingVideoKeys.value.has(video.key) || isVideoInUsbOrQueue(video)) return;
+  const nextSet = new Set(queueingVideoKeys.value);
+  nextSet.add(video.key);
+  queueingVideoKeys.value = nextSet;
+
+  try {
+    const now = new Date().toISOString();
+    const cleanFile = sanitizeUsbFileName(video.fileName, extractMediaExtension(video.fileName));
+    const newSong: UsbSongItem = {
+      id: generateSongId(),
+      title: stripFileExtension(cleanFile),
+      fileName: cleanFile,
+      relativeDir: '',
+      size: video.size,
+      lastModified: video.uploadedAt || now,
+      tags: [],
+      note: '',
+      syncStatus: 'pending_add',
+      sourceVideoKey: video.key,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const saved = await saveUsbCatalog(
+      {
+        ...usbCatalog.value,
+        songs: [newSong, ...usbCatalog.value.songs],
+      },
+      usbCatalog.value.version
+    );
+    usbCatalog.value = saved;
+    showToast(`📥 已加入「U 盘待写入」队列：${cleanFile}（切到 U 盘歌曲库同步即可写入）`);
+  } catch (err) {
+    if (err instanceof CatalogConflictError) {
+      usbCatalog.value = err.currentCatalog;
+      showToast('⚠️ U 盘曲库已刷新为最新版本，请重试');
+    } else if (!(err instanceof PinCancelledError)) {
+      showToast(`⚠️ ${err instanceof Error ? err.message : '加入 U 盘队列失败'}`);
+    }
+  } finally {
+    const updated = new Set(queueingVideoKeys.value);
+    updated.delete(video.key);
+    queueingVideoKeys.value = updated;
+  }
+}
+
+function handleVideoWrittenToUsb(videoKey: string) {
+  const target = videos.value.find((v) => v.key === videoKey);
+  if (target) {
+    markVideoDownloaded(target);
+  }
 }
 
 async function handleDownloadSingle(video: VideoItem) {
@@ -480,6 +592,77 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <!-- 主模块切换 Tab：待拷云端视频 vs U 盘歌曲库 -->
+      <nav class="grid grid-cols-2 gap-2.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+        <button
+          type="button"
+          @click="activeTab = 'videos'"
+          :class="[
+            'flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm sm:text-base font-extrabold transition',
+            activeTab === 'videos'
+              ? 'bg-slate-900 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+          ]"
+        >
+          <span>📼</span>
+          <span>待拷云端视频</span>
+          <span
+            :class="[
+              'rounded-full px-2 py-0.5 text-xs font-extrabold',
+              activeTab === 'videos'
+                ? 'bg-white/20 text-white'
+                : 'bg-blue-100 text-blue-800',
+            ]"
+          >
+            {{ unreadVideos.length }}/{{ videos.length }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          @click="activeTab = 'usb'"
+          :class="[
+            'flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm sm:text-base font-extrabold transition',
+            activeTab === 'usb'
+              ? 'bg-slate-900 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+          ]"
+        >
+          <span>🎵</span>
+          <span>U 盘歌曲库</span>
+          <span
+            :class="[
+              'rounded-full px-2 py-0.5 text-xs font-extrabold',
+              activeTab === 'usb'
+                ? 'bg-white/20 text-white'
+                : 'bg-emerald-100 text-emerald-800',
+            ]"
+          >
+            {{ usbCatalog.songs.length }} 首
+          </span>
+          <span
+            v-if="usbPendingCount > 0"
+            class="rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-black text-amber-950"
+          >
+            待同步 {{ usbPendingCount }}
+          </span>
+        </button>
+      </nav>
+
+      <!-- Tab 2：U 盘歌曲库增删改查与双向同步面板 -->
+      <UsbCatalogPanel
+        v-if="activeTab === 'usb'"
+        :catalog="usbCatalog"
+        :cloud-videos="videos"
+        :loading="usbLoading"
+        @update:catalog="(next) => (usbCatalog = next)"
+        @refresh="loadUsbCatalog(false)"
+        @toast="showToast"
+        @video-written-to-usb="handleVideoWrittenToUsb"
+      />
+
+      <!-- Tab 1：原有 Cloudflare R2 待拷云端视频管理 -->
+      <template v-else>
       <!-- Cloudflare R2 存储额度与 7G 安全拦截监控面板 -->
       <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-3">
@@ -757,8 +940,23 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- 右侧：下载视频 & 单个删除 -->
-            <div class="flex shrink-0 items-center gap-2.5">
+            <!-- 右侧：下载视频、加入 U 盘队列 & 单个删除 -->
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                @click="handleQueueVideoForUsb(video)"
+                :disabled="queueingVideoKeys.has(video.key) || isVideoInUsbOrQueue(video)"
+                :class="[
+                  'inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2.5 text-xs sm:text-sm font-bold transition',
+                  isVideoInUsbOrQueue(video)
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 cursor-default'
+                    : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-50',
+                ]"
+                :title="isVideoInUsbOrQueue(video) ? '已在 U 盘曲库或待写入队列中' : '加入 U 盘待写入队列，下次插盘同步自动写入'"
+              >
+                <span>{{ isVideoInUsbOrQueue(video) ? '✓ 已在U盘队列' : '💾 加入U盘' }}</span>
+              </button>
+
               <button
                 type="button"
                 @click="handleDownloadSingle(video)"
@@ -792,6 +990,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+      </template>
     </main>
 
     <!-- 删除确认弹窗 -->

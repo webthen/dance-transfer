@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   MAX_FILE_SIZE_BYTES,
   OVERSIZE_ERROR_MESSAGE,
@@ -9,8 +9,14 @@ import {
   formatFileSizeMB,
   sanitizeDanceName,
 } from '../../shared/dance';
+import { findDuplicateUsbSongs, type UsbSongItem } from '../../shared/usb-catalog';
 import DialogModal from '../components/DialogModal.vue';
-import { PinCancelledError, requestUploadUrl, uploadVideoDirectToR2 } from '../utils/api';
+import {
+  PinCancelledError,
+  fetchUsbCatalog,
+  requestUploadUrl,
+  uploadVideoDirectToR2,
+} from '../utils/api';
 import { currentPinRef, setStoredPin } from '../utils/storage';
 
 type UploadStage = 'idle' | 'uploading' | 'success' | 'error';
@@ -67,7 +73,27 @@ const alertMessage = ref('');
 
 let activeAbort: (() => void) | null = null;
 
+const usbSongs = ref<UsbSongItem[]>([]);
 const sanitizedName = computed(() => sanitizeDanceName(danceNameInput.value));
+const duplicateUsbMatches = computed(() =>
+  findDuplicateUsbSongs(sanitizedName.value, usbSongs.value, 3)
+);
+
+async function prefetchUsbSongsSilently() {
+  if (!currentPinRef.value) return;
+  try {
+    const catalog = await fetchUsbCatalog();
+    usbSongs.value = catalog.songs;
+  } catch {
+    // 静默容错，绝不阻断正常上传
+  }
+}
+
+watch(currentPinRef, (pin) => {
+  if (pin && usbSongs.value.length === 0) {
+    prefetchUsbSongsSilently();
+  }
+});
 
 function showLargeAlert(title: string, message: string) {
   alertTitle.value = title;
@@ -257,6 +283,7 @@ function handleBeforeUnload(event: BeforeUnloadEvent) {
 
 onMounted(() => {
   window.addEventListener('beforeunload', handleBeforeUnload);
+  prefetchUsbSongsSilently();
 });
 
 onBeforeUnmount(() => {
@@ -521,6 +548,24 @@ onBeforeUnmount(() => {
           >
             <p class="text-[18px] font-bold text-emerald-900 break-all">
               📄 保存名字：{{ sanitizedName }}
+            </p>
+          </div>
+
+          <!-- U 盘已有相似歌曲温和提醒（非阻断） -->
+          <div
+            v-if="duplicateUsbMatches.length > 0"
+            class="mt-3 rounded-2xl bg-amber-50 border-2 border-amber-300 px-4 py-3"
+          >
+            <p class="text-[18px] font-extrabold text-amber-900 leading-relaxed">
+              💡 提醒：U 盘里好像已经有相似歌曲啦：
+              <span
+                v-for="(item, idx) in duplicateUsbMatches"
+                :key="item.id"
+                class="text-rose-700"
+              >《{{ item.title }}》<template v-if="idx < duplicateUsbMatches.length - 1">、</template></span>
+            </p>
+            <p class="mt-1 text-[15px] font-medium text-amber-800">
+              如果是不同版本（如背面/教学版）可以放心继续上传，不会覆盖原文件。
             </p>
           </div>
         </div>

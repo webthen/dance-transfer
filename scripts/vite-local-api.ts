@@ -8,6 +8,7 @@ import {
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
   DeleteObjectsCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -24,6 +25,10 @@ import {
   onRequestGet as videosGet,
 } from '../functions/api/videos';
 import { onRequestGet as downloadUrlGet } from '../functions/api/download-url';
+import {
+  onRequestGet as usbCatalogGet,
+  onRequestPut as usbCatalogPut,
+} from '../functions/api/usb-catalog';
 import type { Env } from '../server/env';
 import { createR2S3Client, getBucketName } from '../server/r2';
 import {
@@ -38,6 +43,14 @@ import {
   resolveUniqueSameDayObject,
   sanitizeDanceName,
 } from '../shared/dance';
+import {
+  USB_FINGERPRINT_FILE,
+  isIgnoredUsbDirectory,
+  isSupportedMediaFileName,
+  normalizeRelativeDir,
+  type ScannedUsbFile,
+  type UsbFingerprint,
+} from '../shared/usb-catalog';
 
 function parseDevVars(rootDir: string): Record<string, string> {
   const varsPath = path.join(rootDir, '.dev.vars');
@@ -124,6 +137,36 @@ function createRemoteS3R2BucketAdapter(env: Env) {
         return null;
       }
     },
+    async get(key: string) {
+      try {
+        const res = await s3.send(
+          new GetObjectCommand({
+            Bucket: bucketName,
+            Key: key,
+          })
+        );
+        const bytes = res.Body ? await res.Body.transformToByteArray() : new Uint8Array(0);
+        return {
+          key,
+          size: bytes.byteLength,
+          uploaded: res.LastModified || new Date(),
+          etag: (res.ETag || '').replace(/"/g, ''),
+          httpEtag: res.ETag || '',
+          customMetadata: res.Metadata,
+          async text() {
+            return new TextDecoder().decode(bytes);
+          },
+          async arrayBuffer() {
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+          },
+          async json<T = unknown>() {
+            return JSON.parse(new TextDecoder().decode(bytes)) as T;
+          },
+        };
+      } catch {
+        return null;
+      }
+    },
     async delete(keys: string | string[]) {
       const arr = Array.isArray(keys) ? keys : [keys];
       if (arr.length === 0) return;
@@ -139,11 +182,13 @@ function createRemoteS3R2BucketAdapter(env: Env) {
     },
     async put(
       key: string,
-      value: ArrayBuffer | ArrayBufferView,
+      value: string | ArrayBuffer | ArrayBufferView,
       options?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> }
     ) {
       const body =
-        value instanceof ArrayBuffer
+        typeof value === 'string'
+          ? new TextEncoder().encode(value)
+          : value instanceof ArrayBuffer
           ? new Uint8Array(value)
           : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
       const res = await s3.send(
@@ -335,6 +380,27 @@ class LocalDiskSandbox {
           httpEtag: item.etag,
         };
       },
+      async get(key: string) {
+        const found = self.getFilePath(key);
+        if (!found) return null;
+        const buf = fs.readFileSync(found.fullPath);
+        return {
+          key: found.meta.key,
+          size: buf.byteLength,
+          uploaded: new Date(found.meta.uploadedAt),
+          etag: found.meta.etag.replace(/"/g, ''),
+          httpEtag: found.meta.etag,
+          async text() {
+            return buf.toString('utf-8');
+          },
+          async arrayBuffer() {
+            return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+          },
+          async json<T = unknown>() {
+            return JSON.parse(buf.toString('utf-8')) as T;
+          },
+        };
+      },
       async delete(keys: string | string[]) {
         const arr = Array.isArray(keys) ? keys : [keys];
         for (const k of arr) {
@@ -349,11 +415,13 @@ class LocalDiskSandbox {
       },
       async put(
         key: string,
-        value: ArrayBuffer | ArrayBufferView,
+        value: string | ArrayBuffer | ArrayBufferView,
         options?: { httpMetadata?: { contentType?: string } }
       ) {
         const buf =
-          value instanceof ArrayBuffer
+          typeof value === 'string'
+            ? Buffer.from(value, 'utf-8')
+            : value instanceof ArrayBuffer
             ? Buffer.from(value)
             : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
         const ct = options?.httpMetadata?.contentType || 'video/mp4';
@@ -429,6 +497,97 @@ class LocalDiskSandbox {
       },
     };
   }
+}
+
+function safeResolveInsideDir(baseDir: string, relativeDir: string, fileName: string): string {
+  const cleanFile = fileName.trim();
+  if (
+    !cleanFile ||
+    cleanFile.includes('/') ||
+    cleanFile.includes('\\') ||
+    cleanFile.includes('..') ||
+    cleanFile.includes('\0')
+  ) {
+    throw new Error(`非法文件名：${fileName}`);
+  }
+  const cleanRel = normalizeRelativeDir(relativeDir);
+  const resolvedBase = path.resolve(baseDir);
+  const target = cleanRel
+    ? path.resolve(resolvedBase, cleanRel, cleanFile)
+    : path.resolve(resolvedBase, cleanFile);
+  const relCheck = path.relative(resolvedBase, target);
+  if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+    throw new Error('目标路径越界，已拒绝操作');
+  }
+  return target;
+}
+
+function scanLocalUsbDirectory(baseDir: string): {
+  exists: boolean;
+  dirPath: string;
+  fingerprint: UsbFingerprint | null;
+  files: ScannedUsbFile[];
+} {
+  const normalizedBase = path.resolve(baseDir);
+  if (!fs.existsSync(normalizedBase)) {
+    return { exists: false, dirPath: normalizedBase, fingerprint: null, files: [] };
+  }
+  const stat = fs.statSync(normalizedBase);
+  if (!stat.isDirectory()) {
+    return { exists: false, dirPath: normalizedBase, fingerprint: null, files: [] };
+  }
+
+  let fingerprint: UsbFingerprint | null = null;
+  const fpPath = path.join(normalizedBase, USB_FINGERPRINT_FILE);
+  if (fs.existsSync(fpPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(fpPath, 'utf-8')) as Partial<UsbFingerprint>;
+      if (parsed && typeof parsed.usbId === 'string' && parsed.usbId.trim()) {
+        fingerprint = {
+          usbId: parsed.usbId.trim(),
+          usbLabel: typeof parsed.usbLabel === 'string' ? parsed.usbLabel : `U 盘 (${normalizedBase})`,
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+        };
+      }
+    } catch {
+      // 忽略损坏的指纹文件
+    }
+  }
+
+  const files: ScannedUsbFile[] = [];
+  const walk = (currentDir: string, relDir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (isIgnoredUsbDirectory(entry.name)) continue;
+        const nextRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+        walk(fullPath, nextRel);
+      } else if (entry.isFile()) {
+        if (!isSupportedMediaFileName(entry.name)) continue;
+        try {
+          const st = fs.statSync(fullPath);
+          files.push({
+            fileName: entry.name,
+            relativeDir: relDir,
+            size: st.size,
+            lastModified: st.mtime.toISOString(),
+          });
+        } catch {
+          // 跳过不可读文件
+        }
+      }
+    }
+  };
+
+  walk(normalizedBase, '');
+  return { exists: true, dirPath: normalizedBase, fingerprint, files };
 }
 
 function readNodeRequestBody(req: IncomingMessage): Promise<Buffer> {
@@ -630,6 +789,149 @@ export function momDanceLocalApiPlugin(): Plugin {
 
           if (pathname === '/api/videos' && method === 'DELETE') {
             return videosDelete({ request: webReq, env } as never);
+          }
+
+          if (pathname === '/api/usb-catalog' && method === 'GET') {
+            return usbCatalogGet({ request: webReq, env } as never);
+          }
+
+          if (pathname === '/api/usb-catalog' && method === 'PUT') {
+            return usbCatalogPut({ request: webReq, env } as never);
+          }
+
+          // 仅本地开发环境提供：直连物理 U 盘（解决 Windows Chrome 禁用 E:\ 盘符根目录选择器的问题）
+          if (pathname === '/api/local-usb/status' && method === 'GET') {
+            const defaultDir = 'E:\\';
+            return Response.json({
+              available: true,
+              defaultDir,
+              defaultDirExists: fs.existsSync(defaultDir),
+            });
+          }
+
+          if (pathname === '/api/local-usb/scan' && method === 'POST') {
+            const body = (await webReq.json().catch(() => ({}))) as { dirPath?: string };
+            const dirPath = typeof body.dirPath === 'string' && body.dirPath.trim() ? body.dirPath.trim() : 'E:\\';
+            const result = scanLocalUsbDirectory(dirPath);
+            if (!result.exists) {
+              return Response.json(
+                { error: `未检测到目录「${dirPath}」，请确认 U 盘已插入电脑并检查盘符` },
+                { status: 404 }
+              );
+            }
+            return Response.json(result);
+          }
+
+          if (pathname === '/api/local-usb/apply' && method === 'POST') {
+            const body = (await webReq.json().catch(() => ({}))) as {
+              dirPath?: string;
+              deletes?: Array<{ songId: string; relativeDir: string; fileName: string }>;
+              renames?: Array<{
+                songId: string;
+                relativeDir: string;
+                oldFileName: string;
+                newFileName: string;
+              }>;
+              adds?: Array<{
+                songId: string;
+                relativeDir: string;
+                fileName: string;
+                sourceVideoKey: string;
+              }>;
+              fingerprint?: UsbFingerprint;
+            };
+            const dirPath = typeof body.dirPath === 'string' && body.dirPath.trim() ? body.dirPath.trim() : 'E:\\';
+            if (!fs.existsSync(dirPath)) {
+              return Response.json({ error: `未检测到 U 盘目录「${dirPath}」` }, { status: 404 });
+            }
+
+            const executedDeleteIds: string[] = [];
+            const executedRenameIds: string[] = [];
+            const executedAdds: Array<{ songId: string; size: number; lastModified: string }> = [];
+            const errors: string[] = [];
+
+            for (const del of body.deletes || []) {
+              try {
+                const target = safeResolveInsideDir(dirPath, del.relativeDir, del.fileName);
+                if (fs.existsSync(target)) {
+                  try {
+                    fs.chmodSync(target, 0o666);
+                  } catch {
+                    // 忽略只读权限清除异常
+                  }
+                  fs.unlinkSync(target);
+                }
+                executedDeleteIds.push(del.songId);
+              } catch (err) {
+                errors.push(`删除「${del.fileName}」失败：${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+
+            for (const ren of body.renames || []) {
+              try {
+                const oldPath = safeResolveInsideDir(dirPath, ren.relativeDir, ren.oldFileName);
+                const newPath = safeResolveInsideDir(dirPath, ren.relativeDir, ren.newFileName);
+                if (!fs.existsSync(oldPath)) {
+                  errors.push(`重命名失败：原文件「${ren.oldFileName}」不存在`);
+                  continue;
+                }
+                if (oldPath.toLowerCase() !== newPath.toLowerCase() && fs.existsSync(newPath)) {
+                  errors.push(`重命名失败：目标文件「${ren.newFileName}」已存在`);
+                  continue;
+                }
+                try {
+                  fs.chmodSync(oldPath, 0o666);
+                } catch {
+                  // 忽略只读权限清除异常
+                }
+                fs.renameSync(oldPath, newPath);
+                executedRenameIds.push(ren.songId);
+              } catch (err) {
+                errors.push(`重命名「${ren.oldFileName}」失败：${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+
+            for (const add of body.adds || []) {
+              try {
+                if (!isValidVideoObjectKey(add.sourceVideoKey)) {
+                  errors.push(`写入「${add.fileName}」失败：非法的云端视频 key`);
+                  continue;
+                }
+                const obj = await env.BUCKET.get(add.sourceVideoKey);
+                if (!obj) {
+                  errors.push(`写入「${add.fileName}」失败：云端视频不存在或已清理`);
+                  continue;
+                }
+                const target = safeResolveInsideDir(dirPath, add.relativeDir, add.fileName);
+                fs.mkdirSync(path.dirname(target), { recursive: true });
+                const arrBuf = await obj.arrayBuffer();
+                fs.writeFileSync(target, Buffer.from(arrBuf));
+                const st = fs.statSync(target);
+                executedAdds.push({
+                  songId: add.songId,
+                  size: st.size,
+                  lastModified: st.mtime.toISOString(),
+                });
+              } catch (err) {
+                errors.push(`写入「${add.fileName}」失败：${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+
+            if (body.fingerprint && body.fingerprint.usbId) {
+              try {
+                const fpPath = path.join(path.resolve(dirPath), USB_FINGERPRINT_FILE);
+                fs.writeFileSync(fpPath, JSON.stringify(body.fingerprint, null, 2), 'utf-8');
+              } catch {
+                // 写指纹失败不阻塞主同步流程
+              }
+            }
+
+            return Response.json({
+              executedDeleteIds,
+              executedRenameIds,
+              executedAdds,
+              errors,
+            });
           }
 
           if (pathname === '/api/download-url' && method === 'GET') {

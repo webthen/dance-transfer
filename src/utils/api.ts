@@ -4,6 +4,11 @@ import type {
   UploadUrlResponse,
   VideoItem,
 } from '../../shared/dance';
+import type {
+  ScannedUsbFile,
+  UsbCatalogDocument,
+  UsbFingerprint,
+} from '../../shared/usb-catalog';
 import { promptForAccessPin } from './auth-modal';
 import { getStoredPin } from './storage';
 import { ref } from 'vue';
@@ -14,6 +19,16 @@ export class PinCancelledError extends Error {
   constructor(message = '未输入访问口令') {
     super(message);
     this.name = 'PinCancelledError';
+  }
+}
+
+export class CatalogConflictError extends Error {
+  public currentCatalog: UsbCatalogDocument;
+
+  constructor(message: string, currentCatalog: UsbCatalogDocument) {
+    super(message);
+    this.name = 'CatalogConflictError';
+    this.currentCatalog = currentCatalog;
   }
 }
 
@@ -68,6 +83,21 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
 
     if (!response.ok) {
+      if (
+        response.status === 409 &&
+        payload &&
+        typeof payload === 'object' &&
+        'code' in payload &&
+        payload.code === 'VERSION_CONFLICT' &&
+        'currentCatalog' in payload
+      ) {
+        const msg =
+          'error' in payload && typeof payload.error === 'string'
+            ? payload.error
+            : '曲库已被其他设备更新，请刷新后再试';
+        throw new CatalogConflictError(msg, payload.currentCatalog as UsbCatalogDocument);
+      }
+
       const errMsg =
         payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
           ? payload.error
@@ -103,6 +133,75 @@ export function deleteVideos(keys: string[]): Promise<{ success: boolean; delete
   return apiFetch<{ success: boolean; deletedCount: number }>('/api/videos', {
     method: 'DELETE',
     body: JSON.stringify({ keys }),
+  });
+}
+
+export function fetchUsbCatalog(): Promise<UsbCatalogDocument> {
+  return apiFetch<UsbCatalogDocument>('/api/usb-catalog', {
+    method: 'GET',
+  });
+}
+
+export function saveUsbCatalog(
+  catalog: UsbCatalogDocument,
+  expectedVersion: number
+): Promise<UsbCatalogDocument> {
+  return apiFetch<UsbCatalogDocument>('/api/usb-catalog', {
+    method: 'PUT',
+    body: JSON.stringify({
+      ...catalog,
+      expectedVersion,
+    }),
+  });
+}
+
+export interface LocalUsbStatusResponse {
+  available: boolean;
+  defaultDir: string;
+  defaultDirExists: boolean;
+}
+
+export interface LocalUsbScanResponse {
+  exists: boolean;
+  dirPath: string;
+  fingerprint: UsbFingerprint | null;
+  files: ScannedUsbFile[];
+}
+
+export interface LocalUsbApplyResponse {
+  executedDeleteIds: string[];
+  executedRenameIds: string[];
+  executedAdds: Array<{ songId: string; size: number; lastModified: string }>;
+  errors: string[];
+}
+
+export async function fetchLocalUsbStatus(): Promise<LocalUsbStatusResponse | null> {
+  try {
+    return await apiFetch<LocalUsbStatusResponse>('/api/local-usb/status', {
+      method: 'GET',
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function scanLocalUsb(dirPath: string): Promise<LocalUsbScanResponse> {
+  return apiFetch<LocalUsbScanResponse>('/api/local-usb/scan', {
+    method: 'POST',
+    body: JSON.stringify({ dirPath }),
+  });
+}
+
+export function applyLocalUsbSync(payload: {
+  dirPath: string;
+  deletes: Array<{ songId: string; relativeDir: string; fileName: string }>;
+  renames: Array<{ songId: string; relativeDir: string; oldFileName: string; newFileName: string }>;
+  adds: Array<{ songId: string; relativeDir: string; fileName: string; sourceVideoKey: string }>;
+  fingerprint?: UsbFingerprint;
+}): Promise<LocalUsbApplyResponse> {
+  return apiFetch<LocalUsbApplyResponse>('/api/local-usb/apply', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 
