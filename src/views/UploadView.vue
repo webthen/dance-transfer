@@ -9,8 +9,14 @@ import {
   formatFileSizeMB,
   sanitizeDanceName,
 } from '../../shared/dance';
-import { findDuplicateUsbSongs, type UsbSongItem } from '../../shared/usb-catalog';
+import {
+  countPendingOps,
+  createEmptyUsbCatalog,
+  findDuplicateUsbSongs,
+  type UsbCatalogDocument,
+} from '../../shared/usb-catalog';
 import DialogModal from '../components/DialogModal.vue';
+import ElderUsbSongsPanel from '../components/ElderUsbSongsPanel.vue';
 import {
   PinCancelledError,
   fetchUsbCatalog,
@@ -73,24 +79,41 @@ const alertMessage = ref('');
 
 let activeAbort: (() => void) | null = null;
 
-const usbSongs = ref<UsbSongItem[]>([]);
+const activeTab = ref<'upload' | 'usb'>('upload');
+const usbCatalog = ref<UsbCatalogDocument>(createEmptyUsbCatalog());
+const usbLoading = ref(false);
+const usbToastMessage = ref('');
+let usbToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+const usbSongs = computed(() => usbCatalog.value.songs);
+const usbPendingCount = computed(() => countPendingOps(usbCatalog.value.songs));
 const sanitizedName = computed(() => sanitizeDanceName(danceNameInput.value));
 const duplicateUsbMatches = computed(() =>
   findDuplicateUsbSongs(sanitizedName.value, usbSongs.value, 3)
 );
 
+function showUsbToast(msg: string) {
+  usbToastMessage.value = msg;
+  if (usbToastTimer) clearTimeout(usbToastTimer);
+  usbToastTimer = setTimeout(() => {
+    usbToastMessage.value = '';
+  }, 3500);
+}
+
 async function prefetchUsbSongsSilently() {
   if (!currentPinRef.value) return;
+  usbLoading.value = true;
   try {
-    const catalog = await fetchUsbCatalog();
-    usbSongs.value = catalog.songs;
+    usbCatalog.value = await fetchUsbCatalog();
   } catch {
     // 静默容错，绝不阻断正常上传
+  } finally {
+    usbLoading.value = false;
   }
 }
 
 watch(currentPinRef, (pin) => {
-  if (pin && usbSongs.value.length === 0) {
+  if (pin && usbCatalog.value.songs.length === 0) {
     prefetchUsbSongsSilently();
   }
 });
@@ -288,6 +311,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', handleBeforeUnload);
+  if (usbToastTimer) clearTimeout(usbToastTimer);
   if (activeAbort) {
     activeAbort();
     activeAbort = null;
@@ -358,8 +382,71 @@ onBeforeUnmount(() => {
         </form>
       </section>
 
-      <!-- 已授权时正常上传交互区 -->
+      <!-- 已授权时正常交互区 -->
       <template v-else>
+        <!-- 顶部大字模式切换（上传中隐藏，避免误触中断） -->
+        <nav
+          v-if="stage !== 'uploading'"
+          class="mb-5 grid grid-cols-2 gap-2.5 rounded-3xl border-2 border-stone-200 bg-white p-1.5 shadow-sm"
+        >
+          <button
+            type="button"
+            @click="activeTab = 'upload'"
+            :class="[
+              'min-h-[56px] rounded-2xl px-3 py-2.5 text-[19px] font-black transition flex items-center justify-center gap-1.5',
+              activeTab === 'upload'
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'text-stone-700 hover:bg-stone-100',
+            ]"
+          >
+            <span>📹</span>
+            <span>传新视频</span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'usb'"
+            :class="[
+              'min-h-[56px] rounded-2xl px-3 py-2.5 text-[19px] font-black transition flex items-center justify-center gap-1.5',
+              activeTab === 'usb'
+                ? 'bg-stone-900 text-white shadow-sm'
+                : 'text-stone-700 hover:bg-stone-100',
+            ]"
+          >
+            <span>🎵</span>
+            <span>U盘歌单({{ usbSongs.length }})</span>
+            <span
+              v-if="usbPendingCount > 0"
+              class="rounded-full bg-amber-400 px-1.5 py-0.5 text-[12px] font-black text-amber-950"
+            >
+              {{ usbPendingCount }}
+            </span>
+          </button>
+        </nav>
+
+        <!-- 浮动操作提示 -->
+        <div
+          v-if="usbToastMessage"
+          class="mb-4 rounded-2xl border-2 border-emerald-300 bg-emerald-50 px-4 py-3 text-[17px] font-extrabold text-emerald-900 flex items-center justify-between gap-2"
+        >
+          <span>{{ usbToastMessage }}</span>
+          <button type="button" @click="usbToastMessage = ''" class="font-black text-emerald-700">
+            ✕
+          </button>
+        </div>
+
+        <!-- Tab 2：适老化 U 盘歌曲库面板 -->
+        <ElderUsbSongsPanel
+          v-if="activeTab === 'usb' && stage !== 'uploading'"
+          :catalog="usbCatalog"
+          :loading="usbLoading"
+          @update:catalog="(next) => (usbCatalog = next)"
+          @refresh="prefetchUsbSongsSilently"
+          @toast="showUsbToast"
+        />
+
+        <!-- Tab 1：视频上传交互区 -->
+        <template v-else>
         <!-- 状态一：上传成功全屏/大字反馈页 -->
         <section
           v-if="stage === 'success'"
@@ -607,6 +694,7 @@ onBeforeUnmount(() => {
           </p>
         </div>
       </section>
+      </template>
       </template>
     </div>
 

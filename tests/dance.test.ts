@@ -302,13 +302,22 @@ describe('Cloudflare Pages Functions API', () => {
 });
 
 describe('WeChat Mini Program Utils Parity', () => {
-  it('sanitizes names, appends suffixes, and parses WeChat temp paths identically', async () => {
+  it('sanitizes names, appends suffixes, parses paths, and matches USB songs identically', async () => {
     const mpDance = await import('../miniprogram/utils/dance.js');
+    const mpUsb = await import('../miniprogram/utils/usb-catalog.js');
     expect(mpDance.sanitizeDanceName('  苹果香/背面:高清...  ')).toBe('苹果香_背面_高清');
     expect(mpDance.appendDanceSuffix('苹果香', '+分解教学')).toBe('苹果香_分解教学');
     expect(mpDance.appendDanceSuffix('苹果香_分解教学', '分解教学')).toBe('苹果香_分解教学');
     expect(mpDance.extractFileExtFromPath('wxfile://tmp_9a82b71c.MOV')).toBe('.mov');
     expect(mpDance.guessContentTypeByExt('.mov')).toBe('video/quicktime');
     expect(mpDance.formatFileSizeMB(25.6 * 1024 * 1024)).toBe('25.6 MB');
+
+    expect(mpUsb.sanitizeUsbFileName('苹果香:背面')).toBe('苹果香_背面.mp4');
+    const sampleSongs = [
+      { id: '1', title: '4.小村烟火', fileName: '4.小村烟火.mp4', syncStatus: 'synced' },
+      { id: '2', title: '山火谣 -双人', fileName: '山火谣 -双人.mp4', syncStatus: 'synced' },
+    ];
+    expect(mpUsb.findDuplicateUsbSongs('小村烟火', sampleSongs).map((s: { id: string }) => s.id)).toEqual(['1']);
+    expect(mpUsb.findDuplicateUsbSongs('山火谣', sampleSongs).map((s: { id: string }) => s.id)).toEqual(['2']);
   });
 });

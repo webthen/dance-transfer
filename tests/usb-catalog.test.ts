@@ -301,6 +301,8 @@ describe('Local Dev Server USB Bridge E2E', () => {
   it('scans a local USB directory and applies rename + delete cleanly (including read-only files)', async () => {
     const tmpUsbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dance-usb-test-'));
     const server = await createServer({
+      cacheDir: path.join(tmpUsbDir, '.vite-cache'),
+      optimizeDeps: { noDiscovery: true },
       server: { host: '127.0.0.1', port: 5199, strictPort: true },
       logLevel: 'silent',
     });
@@ -358,4 +360,19 @@ describe('Local Dev Server USB Bridge E2E', () => {
       fs.rmSync(tmpUsbDir, { recursive: true, force: true });
     }
   }, 30000);
+});
+
+describe('MiniProgram USB Catalog Utils Parity', () => {
+  it('matches duplicate songs and sanitizes filenames identically in miniprogram utils', async () => {
+    const mpUsb = await import('../miniprogram/utils/usb-catalog.js');
+    expect(mpUsb.sanitizeUsbFileName('  苹果香/背面  ')).toBe('苹果香_背面.mp4');
+    const songs = [
+      { id: '1', title: '4.小村烟火', fileName: '4.小村烟火.mp4', syncStatus: 'synced' },
+      { id: '2', title: '山火谣 -双人', fileName: '山火谣 -双人.mp4', syncStatus: 'synced' },
+      { id: '3', title: '已删曲', fileName: '已删曲.mp4', syncStatus: 'pending_delete' },
+    ];
+    expect(mpUsb.findDuplicateUsbSongs('小村烟火', songs).map((s: { id: string }) => s.id)).toEqual(['1']);
+    expect(mpUsb.findDuplicateUsbSongs('山火谣', songs).map((s: { id: string }) => s.id)).toEqual(['2']);
+    expect(mpUsb.findDuplicateUsbSongs('已删曲', songs)).toHaveLength(0);
+  });
 });

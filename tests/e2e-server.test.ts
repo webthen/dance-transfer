@@ -4,6 +4,7 @@ import { createServer } from 'vite';
 describe('Vite Dev Server E2E Workflow', () => {
   it('completes full upload, deduplication, listing, attachment download, and cleanup flow', async () => {
     const server = await createServer({
+      optimizeDeps: { noDiscovery: true },
       server: { host: '127.0.0.1', port: 5198, strictPort: true },
       logLevel: 'silent',
     });
@@ -13,12 +14,15 @@ describe('Vite Dev Server E2E Workflow', () => {
     try {
       // 1. SPA 页面路由均可正常访问
       const homeRes = await fetch(`${base}/`);
+      await homeRes.text();
       const adminRes = await fetch(`${base}/admin`);
+      await adminRes.text();
       expect(homeRes.status).toBe(200);
       expect(adminRes.status).toBe(200);
 
       // 2. 未携带 x-access-pin 返回 401
       const unauth = await fetch(`${base}/api/videos`);
+      await unauth.text();
       expect(unauth.status).toBe(401);
 
       const headers = {

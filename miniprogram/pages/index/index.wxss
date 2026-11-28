@@ -556,3 +556,397 @@ button.footer-link-btn,
 .animate-shake {
   animation: shakeHorizontal 0.42s ease-in-out;
 }
+
+/* 顶部双 Tab 切换 */
+.top-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14rpx;
+  background-color: #ffffff;
+  border: 3rpx solid #e7e5e4;
+  border-radius: 34rpx;
+  padding: 10rpx;
+  margin-bottom: 28rpx;
+  box-shadow: 0 8rpx 22rpx rgba(28, 25, 23, 0.05);
+}
+
+.top-tab {
+  min-height: 92rpx;
+  border-radius: 26rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 34rpx;
+  font-weight: 900;
+  color: #57534e;
+}
+
+.top-tab-active-upload {
+  background-color: #e11d48;
+  color: #ffffff;
+}
+
+.top-tab-active-usb {
+  background-color: #1c1917;
+  color: #ffffff;
+}
+
+/* 上传页 U 盘重名温和提示 */
+.dup-usb-box {
+  margin-top: 16rpx;
+  padding: 20rpx 24rpx;
+  border-radius: 22rpx;
+  background-color: #fffbeb;
+  border: 3rpx solid #fcd34d;
+}
+
+.dup-usb-title {
+  font-size: 32rpx;
+  font-weight: 800;
+  color: #92400e;
+  line-height: 1.45;
+}
+
+.dup-usb-sub {
+  margin-top: 8rpx;
+  font-size: 28rpx;
+  color: #b45309;
+  line-height: 1.4;
+}
+
+/* U 盘歌曲库面板 */
+.usb-panel-card {
+  padding: 34rpx 30rpx;
+  margin-bottom: 24rpx;
+}
+
+.usb-top-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
+.usb-panel-title {
+  font-size: 40rpx;
+  font-weight: 900;
+  color: #1c1917;
+}
+
+.usb-panel-sub {
+  margin-top: 8rpx;
+  font-size: 28rpx;
+  color: #57534e;
+}
+
+.usb-refresh-btn {
+  flex-shrink: 0;
+  padding: 14rpx 22rpx;
+  border-radius: 20rpx;
+  background-color: #f5f5f4;
+  border: 2rpx solid #d6d3d1;
+  font-size: 28rpx;
+  font-weight: 800;
+  color: #44403c;
+}
+
+.usb-search-wrap {
+  margin-top: 24rpx;
+}
+
+.usb-search-input {
+  width: 100%;
+  height: 98rpx;
+  border-radius: 24rpx;
+  border: 3rpx solid #d6d3d1;
+  background-color: #fafaf9;
+  padding: 0 84rpx 0 28rpx;
+  font-size: 34rpx;
+  font-weight: 700;
+  color: #1c1917;
+}
+
+.usb-toolbar-row {
+  margin-top: 22rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
+.usb-filter-group {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.usb-filter-pill {
+  padding: 12rpx 22rpx;
+  border-radius: 18rpx;
+  border: 2rpx solid #d6d3d1;
+  background-color: #ffffff;
+  font-size: 28rpx;
+  font-weight: 800;
+  color: #44403c;
+}
+
+.usb-filter-pill-active {
+  background-color: #1c1917;
+  border-color: #1c1917;
+  color: #ffffff;
+}
+
+.usb-filter-pill-warn {
+  background-color: #f59e0b;
+  border-color: #f59e0b;
+  color: #ffffff;
+}
+
+.usb-add-btn {
+  padding: 14rpx 26rpx;
+  border-radius: 20rpx;
+  background-color: #e11d48;
+  color: #ffffff;
+  font-size: 30rpx;
+  font-weight: 800;
+}
+
+.usb-empty-card {
+  text-align: center;
+  padding: 56rpx 34rpx;
+}
+
+.usb-empty-icon {
+  font-size: 68rpx;
+  margin-bottom: 14rpx;
+}
+
+.usb-empty-title {
+  font-size: 36rpx;
+  font-weight: 800;
+  color: #292524;
+}
+
+.usb-empty-desc {
+  margin-top: 12rpx;
+  font-size: 30rpx;
+  color: #57534e;
+}
+
+.usb-song-list {
+  display: flex;
+  flex-direction: column;
+  gap: 20rpx;
+}
+
+.usb-song-card {
+  background-color: #ffffff;
+  border-radius: 34rpx;
+  padding: 30rpx;
+  border: 3rpx solid #e7e5e4;
+  box-shadow: 0 8rpx 20rpx rgba(28, 25, 23, 0.05);
+}
+
+.usb-song-card-pending {
+  border-color: #fcd34d;
+  background-color: #fffbeb;
+}
+
+.usb-song-card-delete {
+  border-color: #fecaca;
+  background-color: #fef2f2;
+}
+
+.usb-song-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.usb-song-idx {
+  background-color: #f5f5f4;
+  color: #78716c;
+  font-size: 26rpx;
+  font-weight: 800;
+  padding: 4rpx 14rpx;
+  border-radius: 12rpx;
+}
+
+.usb-badge {
+  font-size: 26rpx;
+  font-weight: 800;
+  padding: 4rpx 14rpx;
+  border-radius: 12rpx;
+}
+
+.badge-synced {
+  background-color: #d1fae5;
+  color: #065f46;
+}
+
+.badge-pending {
+  background-color: #fde68a;
+  color: #92400e;
+}
+
+.badge-delete {
+  background-color: #fecaca;
+  color: #991b1b;
+}
+
+.badge-add {
+  background-color: #dbeafe;
+  color: #1e40af;
+}
+
+.badge-manual {
+  background-color: #e7e5e4;
+  color: #44403c;
+}
+
+.usb-meta-text {
+  font-size: 26rpx;
+  color: #78716c;
+}
+
+.usb-song-title {
+  margin-top: 14rpx;
+  font-size: 40rpx;
+  font-weight: 900;
+  color: #1c1917;
+  line-height: 1.35;
+  word-break: break-all;
+}
+
+.usb-song-title-del {
+  text-decoration: line-through;
+  color: #a8a29e;
+}
+
+.usb-rename-preview {
+  margin-top: 10rpx;
+  font-size: 28rpx;
+  font-weight: 700;
+  color: #b45309;
+  word-break: break-all;
+}
+
+.usb-tags-row {
+  margin-top: 14rpx;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10rpx;
+}
+
+.usb-tag-pill {
+  padding: 6rpx 16rpx;
+  border-radius: 14rpx;
+  background-color: #fff1f2;
+  border: 2rpx solid #fecdd3;
+  color: #be123c;
+  font-size: 26rpx;
+  font-weight: 700;
+}
+
+.usb-song-note {
+  margin-top: 12rpx;
+  font-size: 30rpx;
+  color: #44403c;
+}
+
+.usb-card-actions {
+  margin-top: 22rpx;
+  padding-top: 20rpx;
+  border-top: 2rpx solid #f5f5f4;
+  display: flex;
+  gap: 16rpx;
+}
+
+.usb-act-btn {
+  flex: 1;
+  min-height: 78rpx;
+  border-radius: 22rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 30rpx;
+  font-weight: 800;
+}
+
+.usb-act-edit {
+  background-color: #fafaf9;
+  border: 2rpx solid #d6d3d1;
+  color: #292524;
+}
+
+.usb-act-del {
+  flex: 0.7;
+  background-color: #fef2f2;
+  border: 2rpx solid #fecaca;
+  color: #b91c1c;
+}
+
+.usb-act-revert {
+  background-color: #fef3c7;
+  border: 2rpx solid #f59e0b;
+  color: #92400e;
+}
+
+/* U 盘编辑弹窗 */
+.usb-modal-box {
+  text-align: left;
+}
+
+.usb-field-label {
+  font-size: 30rpx;
+  font-weight: 800;
+  color: #44403c;
+  margin-top: 18rpx;
+  margin-bottom: 10rpx;
+}
+
+.usb-modal-input {
+  width: 100%;
+  height: 92rpx;
+  border-radius: 22rpx;
+  border: 3rpx solid #d6d3d1;
+  background-color: #fafaf9;
+  padding: 0 24rpx;
+  font-size: 34rpx;
+  font-weight: 700;
+  color: #1c1917;
+}
+
+.usb-modal-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+}
+
+.usb-modal-tag {
+  padding: 10rpx 20rpx;
+  border-radius: 16rpx;
+  border: 2rpx solid #d6d3d1;
+  background-color: #fafaf9;
+  color: #44403c;
+  font-size: 28rpx;
+  font-weight: 700;
+}
+
+.usb-modal-tag-on {
+  background-color: #e11d48;
+  border-color: #e11d48;
+  color: #ffffff;
+}
+
+.usb-modal-btns {
+  margin-top: 32rpx;
+  display: flex;
+  gap: 18rpx;
+}
+
+button.usb-modal-btn {
+  min-height: 96rpx !important;
+  font-size: 34rpx !important;
+}

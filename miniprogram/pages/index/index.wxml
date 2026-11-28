@@ -6,6 +6,149 @@
       <view class="header-subtitle">填写舞蹈名称，快速直传云端待下载</view>
     </view>
 
+    <!-- 顶部适老化双 Tab：传新视频 / U盘歌单（上传过程中自动隐藏） -->
+    <view wx:if="{{stage !== 'uploading'}}" class="top-tabs">
+      <view
+        class="top-tab {{activeTab === 'upload' ? 'top-tab-active-upload' : ''}}"
+        data-tab="upload"
+        bindtap="handleSwitchTab"
+      >
+        📹 传新视频
+      </view>
+      <view
+        class="top-tab {{activeTab === 'usb' ? 'top-tab-active-usb' : ''}}"
+        data-tab="usb"
+        bindtap="handleSwitchTab"
+      >
+        🎵 U盘歌单({{usbSongsCount}})
+      </view>
+    </view>
+
+    <!-- Tab 2：U 盘歌曲库（浏览、搜索、改名、备注、标记删除、登记新歌） -->
+    <block wx:if="{{activeTab === 'usb' && stage !== 'uploading'}}">
+      <view class="card usb-panel-card">
+        <view class="usb-top-row">
+          <view>
+            <view class="usb-panel-title">🎵 U 盘现有 {{usbSongsCount}} 首歌曲</view>
+            <view class="usb-panel-sub">
+              {{usbLastSyncedText ? ('上次插盘同步：' + usbLastSyncedText) : '可随时查歌、改名、标记删除（插盘时统一同步）'}}
+            </view>
+          </view>
+          <view class="usb-refresh-btn" bindtap="handleRefreshUsbCatalog">
+            {{usbLoading ? '刷新中' : '🔄 刷新'}}
+          </view>
+        </view>
+
+        <view class="input-wrapper usb-search-wrap">
+          <input
+            class="usb-search-input"
+            type="text"
+            value="{{usbSearchQuery}}"
+            placeholder="🔍 搜一搜 U 盘里有没有这首歌..."
+            placeholder-class="input-placeholder"
+            confirm-type="search"
+            bindinput="onUsbSearchInput"
+          />
+          <view wx:if="{{usbSearchQuery}}" class="clear-btn" bindtap="handleClearUsbSearch">✕</view>
+        </view>
+
+        <view class="usb-toolbar-row">
+          <view class="usb-filter-group">
+            <view
+              class="usb-filter-pill {{usbFilterMode === 'all' ? 'usb-filter-pill-active' : ''}}"
+              data-mode="all"
+              bindtap="handleChangeUsbFilter"
+            >
+              全部({{usbSongsCount}})
+            </view>
+            <view
+              wx:if="{{usbPendingCount > 0}}"
+              class="usb-filter-pill {{usbFilterMode === 'pending' ? 'usb-filter-pill-warn' : ''}}"
+              data-mode="pending"
+              bindtap="handleChangeUsbFilter"
+            >
+              待同步({{usbPendingCount}})
+            </view>
+          </view>
+          <view class="usb-add-btn" bindtap="openUsbAddModal">➕ 登记新歌</view>
+        </view>
+      </view>
+
+      <view wx:if="{{usbLoading && usbSongsCount === 0}}" class="card usb-empty-card">
+        ⏳ 正在读取 U 盘歌单...
+      </view>
+
+      <view wx:elif="{{filteredUsbSongs.length === 0}}" class="card usb-empty-card">
+        <view class="usb-empty-icon">🎵</view>
+        <view class="usb-empty-title">
+          {{usbSearchQuery ? ('没找到包含「' + usbSearchQuery + '」的歌曲') : '歌单里还没有歌曲'}}
+        </view>
+        <view wx:if="{{usbSearchQuery}}" class="usb-empty-desc">
+          说明 U 盘里还没有这首歌，可以切回「传新视频」放心上传！
+        </view>
+      </view>
+
+      <view wx:else class="usb-song-list">
+        <view
+          wx:for="{{filteredUsbSongs}}"
+          wx:key="id"
+          class="usb-song-card {{item.syncStatus === 'pending_delete' ? 'usb-song-card-delete' : (item.syncStatus === 'pending_rename' || item.syncStatus === 'pending_add' ? 'usb-song-card-pending' : '')}}"
+        >
+          <view class="usb-song-meta-row">
+            <text class="usb-song-idx">{{item.indexText}}</text>
+            <text class="usb-badge {{item.badgeClass}}">{{item.badgeText}}</text>
+            <text wx:if="{{item.sizeText}}" class="usb-meta-text">{{item.sizeText}}</text>
+            <text wx:if="{{item.timeText}}" class="usb-meta-text">{{item.timeText}}</text>
+          </view>
+
+          <view class="usb-song-title {{item.syncStatus === 'pending_delete' ? 'usb-song-title-del' : ''}}">
+            {{item.title}}
+          </view>
+
+          <view wx:if="{{item.syncStatus === 'pending_rename' && item.pendingFileName}}" class="usb-rename-preview">
+            原名：{{item.fileName}} → 新名：{{item.pendingFileName}}
+          </view>
+
+          <view wx:if="{{item.tags && item.tags.length > 0}}" class="usb-tags-row">
+            <text wx:for="{{item.tags}}" wx:for-item="tag" wx:key="*this" class="usb-tag-pill">
+              #{{tag}}
+            </text>
+          </view>
+
+          <view wx:if="{{item.note}}" class="usb-song-note">📝 {{item.note}}</view>
+
+          <view class="usb-card-actions">
+            <view
+              wx:if="{{item.syncStatus === 'pending_rename' || item.syncStatus === 'pending_delete'}}"
+              class="usb-act-btn usb-act-revert"
+              data-id="{{item.id}}"
+              bindtap="handleRevertUsbSong"
+            >
+              ↩️ 撤销
+            </view>
+            <view
+              wx:if="{{item.syncStatus !== 'pending_delete'}}"
+              class="usb-act-btn usb-act-edit"
+              data-id="{{item.id}}"
+              bindtap="openUsbEditModal"
+            >
+              ✏️ 改名 / 备注
+            </view>
+            <view
+              wx:if="{{item.syncStatus !== 'pending_delete'}}"
+              class="usb-act-btn usb-act-del"
+              data-id="{{item.id}}"
+              bindtap="handleDeleteUsbSong"
+            >
+              🗑️ 删除
+            </view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- Tab 1：视频上传交互区 -->
+    <block wx:else>
     <!-- 状态一：上传成功反馈页 -->
     <view wx:if="{{stage === 'success'}}" class="card success-card">
         <view class="status-circle success-circle">🎉</view>
@@ -103,6 +246,11 @@
             保存文件名：<text class="preview-bold">{{sanitizedName}}.mp4</text>
           </view>
 
+          <view wx:if="{{duplicateUsbTitles}}" class="dup-usb-box">
+            <view class="dup-usb-title">💡 提醒：U 盘里好像已经有相似歌曲啦：{{duplicateUsbTitles}}</view>
+            <view class="dup-usb-sub">如果是不同版本（如背面/教学版）可放心继续上传，不会覆盖原文件。</view>
+          </view>
+
           <!-- 快捷后缀标签 -->
           <view class="suffix-section">
             <view class="suffix-label">点下面标签可快速加到名称后面：</view>
@@ -144,6 +292,58 @@
           </button>
         </view>
       </block>
+    </block>
+  </view>
+
+  <!-- U 盘歌曲新增 / 编辑弹窗 -->
+  <view wx:if="{{usbModalVisible}}" class="modal-mask">
+    <view class="modal-box usb-modal-box">
+      <view class="modal-title">{{usbModalMode === 'add' ? '➕ 登记一首歌曲' : '✏️ 修改歌名与备注'}}</view>
+
+      <view class="usb-field-label">歌曲名字</view>
+      <input
+        class="usb-modal-input"
+        type="text"
+        value="{{usbModalTitle}}"
+        placeholder="例如：苹果香_背面"
+        placeholder-class="input-placeholder"
+        bindinput="onUsbModalTitleInput"
+      />
+
+      <view class="usb-field-label">标签（点选）</view>
+      <view class="usb-modal-tags">
+        <view
+          wx:for="{{quickSongTags}}"
+          wx:key="*this"
+          class="usb-modal-tag {{usbModalTagsMap[item] ? 'usb-modal-tag-on' : ''}}"
+          data-tag="{{item}}"
+          bindtap="handleToggleUsbModalTag"
+        >
+          +{{item}}
+        </view>
+      </view>
+
+      <view class="usb-field-label">备注（可选）</view>
+      <input
+        class="usb-modal-input"
+        type="text"
+        value="{{usbModalNote}}"
+        placeholder="如：节奏轻快、常跳曲"
+        placeholder-class="input-placeholder"
+        bindinput="onUsbModalNoteInput"
+      />
+
+      <view class="usb-modal-btns">
+        <button class="btn-outline usb-modal-btn" bindtap="closeUsbModal">取消</button>
+        <button
+          class="btn-primary usb-modal-btn"
+          disabled="{{usbSaving}}"
+          bindtap="handleSubmitUsbModal"
+        >
+          {{usbSaving ? '保存中...' : '保存'}}
+        </button>
+      </view>
+    </view>
   </view>
 
   <!-- 大字提示弹窗（如超过 500M 提示 / 权限引导提示） -->
