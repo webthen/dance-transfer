@@ -13,6 +13,7 @@ import {
   type UsbSongItem,
 } from '../../shared/usb-catalog';
 import { CatalogConflictError, PinCancelledError, saveUsbCatalog } from '../utils/api';
+import MediaPlayerModal from './MediaPlayerModal.vue';
 
 const props = defineProps<{
   catalog: UsbCatalogDocument;
@@ -28,6 +29,9 @@ const emit = defineEmits<{
 const searchQuery = ref('');
 const filterMode = ref<'all' | 'pending'>('all');
 const saving = ref(false);
+
+const playerVisible = ref(false);
+const playingSongId = ref('');
 
 const addModal = ref({
   visible: false,
@@ -55,6 +59,18 @@ const deleteModal = ref<{
 });
 
 const pendingCount = computed(() => countPendingOps(props.catalog.songs));
+const playableSongs = computed(() =>
+  filteredSongs.value.filter((s) => Boolean(s.mediaKey) && s.syncStatus !== 'pending_delete')
+);
+
+function openPlayerForSong(song: UsbSongItem) {
+  if (!song.mediaKey) {
+    emit('toast', '⏳ 这首歌还没上传播放源，等插上 U 盘同步上传后就能播啦');
+    return;
+  }
+  playingSongId.value = song.id;
+  playerVisible.value = true;
+}
 
 const filteredSongs = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -471,6 +487,15 @@ async function handleConfirmDelete() {
         <!-- 大号适老化操作按钮行 -->
         <div class="mt-3.5 pt-3 border-t border-stone-100 flex flex-wrap items-center gap-2.5">
           <button
+            v-if="song.mediaKey && song.syncStatus !== 'pending_delete'"
+            type="button"
+            @click="openPlayerForSong(song)"
+            class="w-full sm:w-auto flex-1 min-h-[50px] rounded-2xl bg-emerald-600 px-4 py-2.5 text-[18px] font-black text-white shadow-sm hover:bg-emerald-700 active:scale-[0.99] transition"
+          >
+            ▶️ 立即播放
+          </button>
+
+          <button
             v-if="song.syncStatus === 'pending_rename' || song.syncStatus === 'pending_delete'"
             type="button"
             @click="handleRevertPending(song)"
@@ -675,5 +700,14 @@ async function handleConfirmDelete() {
         </div>
       </div>
     </Teleport>
+    <!-- 适老化大字在线播放弹窗 -->
+    <MediaPlayerModal
+      :visible="playerVisible"
+      :playlist="playableSongs"
+      :current-song-id="playingSongId"
+      elder-mode
+      @close="playerVisible = false"
+      @select="(id) => (playingSongId = id)"
+    />
   </section>
 </template>

@@ -1,7 +1,32 @@
 import { sanitizeDanceName } from './dance';
 
 export const USB_CATALOG_OBJECT_KEY = 'catalog/usb-songs.json';
+export const USB_MEDIA_PREFIX = 'usb-media/';
 export const USB_FINGERPRINT_FILE = '.dance-usb-id.json';
+
+export const AUDIO_ONLY_EXTENSIONS = new Set(['.mp3', '.wav', '.wma', '.flac', '.m4a', '.aac', '.ogg']);
+
+const MEDIA_MIME_MAP: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.webm': 'video/webm',
+  '.m4v': 'video/x-m4v',
+  '.3gp': 'video/3gpp',
+  '.flv': 'video/x-flv',
+  '.ts': 'video/mp2t',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpeg',
+  '.wmv': 'video/x-ms-wmv',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.wma': 'audio/x-ms-wma',
+  '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+};
 
 export const SUPPORTED_MEDIA_EXTENSIONS = new Set([
   '.mp4',
@@ -67,6 +92,12 @@ export interface UsbSongItem {
   pendingFileName?: string;
   /** 当 syncStatus === 'pending_add' 时，可选关联的云端 R2 视频 key */
   sourceVideoKey?: string;
+  /** 云端可播放媒体对象 key（存储在 R2 usb-media/ 前缀，不受 14 天清理影响） */
+  mediaKey?: string;
+  /** 云端媒体 MIME 类型（如 video/mp4、audio/mpeg） */
+  mediaContentType?: string;
+  /** 已上传云端媒体的字节大小（用于增量跳过重复上传） */
+  mediaUploadedSize?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -195,6 +226,31 @@ export function extractMediaExtension(fileName: string, fallback = '.mp4'): stri
   return fallback;
 }
 
+export function isAudioFileName(fileName: string): boolean {
+  const ext = extractMediaExtension(fileName, '');
+  return AUDIO_ONLY_EXTENSIONS.has(ext);
+}
+
+export function guessMediaContentType(fileName: string): string {
+  const ext = extractMediaExtension(fileName, '.mp4');
+  return MEDIA_MIME_MAP[ext] || 'video/mp4';
+}
+
+export function buildUsbMediaKey(songId: string, fileName: string): string {
+  const safeId = songId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || generateSongId();
+  const ext = extractMediaExtension(fileName, '.mp4');
+  return `${USB_MEDIA_PREFIX}${safeId}${ext}`;
+}
+
+export function isValidUsbMediaKey(key: unknown): key is string {
+  if (typeof key !== 'string') return false;
+  if (!key.startsWith(USB_MEDIA_PREFIX)) return false;
+  if (key.length <= USB_MEDIA_PREFIX.length) return false;
+  if (key.endsWith('/')) return false;
+  if (key.includes('..') || key.includes('\\') || key.includes('\0')) return false;
+  return true;
+}
+
 export function normalizeRelativeDir(dir: string): string {
   if (!dir || typeof dir !== 'string') return '';
   return dir
@@ -299,6 +355,19 @@ export function normalizeUsbSong(raw: unknown): UsbSongItem | null {
     obj.sourceVideoKey.trim()
   ) {
     item.sourceVideoKey = obj.sourceVideoKey.trim();
+  }
+  if (isValidUsbMediaKey(obj.mediaKey)) {
+    item.mediaKey = obj.mediaKey;
+    if (typeof obj.mediaContentType === 'string' && obj.mediaContentType.trim()) {
+      item.mediaContentType = obj.mediaContentType.trim().slice(0, 80);
+    }
+    if (
+      typeof obj.mediaUploadedSize === 'number' &&
+      Number.isFinite(obj.mediaUploadedSize) &&
+      obj.mediaUploadedSize > 0
+    ) {
+      item.mediaUploadedSize = obj.mediaUploadedSize;
+    }
   }
 
   return item;

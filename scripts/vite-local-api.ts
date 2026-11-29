@@ -29,6 +29,12 @@ import {
   onRequestGet as usbCatalogGet,
   onRequestPut as usbCatalogPut,
 } from '../functions/api/usb-catalog';
+import { onRequestPost as usbMediaUploadUrlPost } from '../functions/api/usb-media/upload-url';
+import {
+  onRequestGet as usbMediaStreamGet,
+  onRequestHead as usbMediaStreamHead,
+} from '../functions/api/usb-media/stream';
+import { onRequestDelete as usbMediaObjectsDelete } from '../functions/api/usb-media/objects';
 import type { Env } from '../server/env';
 import { createR2S3Client, getBucketName } from '../server/r2';
 import {
@@ -45,8 +51,12 @@ import {
 } from '../shared/dance';
 import {
   USB_FINGERPRINT_FILE,
+  USB_MEDIA_PREFIX,
+  buildUsbMediaKey,
+  guessMediaContentType,
   isIgnoredUsbDirectory,
   isSupportedMediaFileName,
+  isValidUsbMediaKey,
   normalizeRelativeDir,
   type ScannedUsbFile,
   type UsbFingerprint,
@@ -131,28 +141,45 @@ function createRemoteS3R2BucketAdapter(env: Env) {
           uploaded: res.LastModified || new Date(),
           etag: (res.ETag || '').replace(/"/g, ''),
           httpEtag: res.ETag || '',
+          httpMetadata: { contentType: res.ContentType },
           customMetadata: res.Metadata,
         };
       } catch {
         return null;
       }
     },
-    async get(key: string) {
+    async get(key: string, options?: { range?: { offset?: number; length?: number } }) {
       try {
+        let rangeParam: string | undefined;
+        if (options?.range && typeof options.range.offset === 'number') {
+          const start = options.range.offset;
+          const end =
+            typeof options.range.length === 'number' ? start + options.range.length - 1 : '';
+          rangeParam = `bytes=${start}-${end}`;
+        }
         const res = await s3.send(
           new GetObjectCommand({
             Bucket: bucketName,
             Key: key,
+            ...(rangeParam ? { Range: rangeParam } : {}),
           })
         );
         const bytes = res.Body ? await res.Body.transformToByteArray() : new Uint8Array(0);
+        const bodyStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        });
         return {
           key,
           size: bytes.byteLength,
           uploaded: res.LastModified || new Date(),
           etag: (res.ETag || '').replace(/"/g, ''),
           httpEtag: res.ETag || '',
+          httpMetadata: { contentType: res.ContentType },
           customMetadata: res.Metadata,
+          body: bodyStream,
           async text() {
             return new TextDecoder().decode(bytes);
           },
@@ -378,26 +405,45 @@ class LocalDiskSandbox {
           uploaded: new Date(item.uploadedAt),
           etag: item.etag.replace(/"/g, ''),
           httpEtag: item.etag,
+          httpMetadata: { contentType: item.contentType },
         };
       },
-      async get(key: string) {
+      async get(key: string, options?: { range?: { offset?: number; length?: number } }) {
         const found = self.getFilePath(key);
         if (!found) return null;
-        const buf = fs.readFileSync(found.fullPath);
+        const fullBuf = fs.readFileSync(found.fullPath);
+        let sliceBuf = fullBuf;
+        if (options?.range && typeof options.range.offset === 'number') {
+          const start = Math.max(0, options.range.offset);
+          const end =
+            typeof options.range.length === 'number'
+              ? Math.min(fullBuf.length, start + options.range.length)
+              : fullBuf.length;
+          sliceBuf = fullBuf.subarray(start, end);
+        }
+        const uint8 = new Uint8Array(sliceBuf.buffer, sliceBuf.byteOffset, sliceBuf.byteLength);
+        const bodyStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(uint8);
+            controller.close();
+          },
+        });
         return {
           key: found.meta.key,
-          size: buf.byteLength,
+          size: sliceBuf.byteLength,
           uploaded: new Date(found.meta.uploadedAt),
           etag: found.meta.etag.replace(/"/g, ''),
           httpEtag: found.meta.etag,
+          httpMetadata: { contentType: found.meta.contentType },
+          body: bodyStream,
           async text() {
-            return buf.toString('utf-8');
+            return sliceBuf.toString('utf-8');
           },
           async arrayBuffer() {
-            return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+            return sliceBuf.buffer.slice(sliceBuf.byteOffset, sliceBuf.byteOffset + sliceBuf.byteLength);
           },
           async json<T = unknown>() {
-            return JSON.parse(buf.toString('utf-8')) as T;
+            return JSON.parse(sliceBuf.toString('utf-8')) as T;
           },
         };
       },
@@ -627,7 +673,7 @@ export function momDanceLocalApiPlugin(): Plugin {
             res.end();
             return;
           }
-          if (req.method !== 'PUT' || !isValidVideoObjectKey(key)) {
+          if (req.method !== 'PUT' || (!isValidVideoObjectKey(key) && !isValidUsbMediaKey(key))) {
             res.statusCode = 400;
             res.end('Invalid local R2 PUT request');
             return;
@@ -797,6 +843,63 @@ export function momDanceLocalApiPlugin(): Plugin {
 
           if (pathname === '/api/usb-catalog' && method === 'PUT') {
             return usbCatalogPut({ request: webReq, env } as never);
+          }
+
+          if (pathname === '/api/usb-media/upload-url' && method === 'POST') {
+            if (useRealR2) {
+              return usbMediaUploadUrlPost({ request: webReq, env } as never);
+            }
+            const body = (await webReq.json().catch(() => ({}))) as Record<string, unknown>;
+            const songId = typeof body.songId === 'string' ? body.songId.trim() : '';
+            const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
+            const fileSize = Number(body.fileSize);
+            if (!songId || !fileName) {
+              return Response.json({ error: '缺少必要参数 songId 或 fileName' }, { status: 400 });
+            }
+            if (!Number.isFinite(fileSize) || fileSize <= 0) {
+              return Response.json({ error: '媒体文件大小无效' }, { status: 400 });
+            }
+            if (fileSize > MAX_FILE_SIZE_BYTES) {
+              return Response.json({ error: OVERSIZE_ERROR_MESSAGE }, { status: 400 });
+            }
+            const contentType =
+              typeof body.contentType === 'string' && body.contentType.trim()
+                ? body.contentType.trim()
+                : guessMediaContentType(fileName);
+            const mediaKey = buildUsbMediaKey(songId, fileName);
+
+            const [videoListed, mediaListed] = await Promise.all([
+              env.BUCKET.list({ prefix: VIDEO_PREFIX }),
+              env.BUCKET.list({ prefix: USB_MEDIA_PREFIX }),
+            ]);
+            const existing = mediaListed.objects.find((o) => o.key === mediaKey);
+            const totalBytes =
+              videoListed.objects.reduce((a, o) => a + (o.size || 0), 0) +
+              mediaListed.objects.reduce((a, o) => a + (o.size || 0), 0) -
+              (existing?.size || 0);
+            const maxStorageGb =
+              Number(env.MAX_TOTAL_STORAGE_GB) > 0 ? Number(env.MAX_TOTAL_STORAGE_GB) : 7.0;
+            if (totalBytes + fileSize > maxStorageGb * 1024 * 1024 * 1024) {
+              return Response.json({ error: '云端存储空间接近上限，请先清理旧文件' }, { status: 400 });
+            }
+
+            return Response.json({
+              uploadUrl: `${origin}/__local-r2/put?key=${encodeURIComponent(mediaKey)}`,
+              mediaKey,
+              contentType,
+            });
+          }
+
+          if (pathname === '/api/usb-media/stream' && method === 'GET') {
+            return usbMediaStreamGet({ request: webReq, env } as never);
+          }
+
+          if (pathname === '/api/usb-media/stream' && method === 'HEAD') {
+            return usbMediaStreamHead({ request: webReq, env } as never);
+          }
+
+          if (pathname === '/api/usb-media/objects' && method === 'DELETE') {
+            return usbMediaObjectsDelete({ request: webReq, env } as never);
           }
 
           // 仅本地开发环境提供：直连物理 U 盘（解决 Windows Chrome 禁用 E:\ 盘符根目录选择器的问题）

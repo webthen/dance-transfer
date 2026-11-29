@@ -355,6 +355,53 @@ describe('Local Dev Server USB Bridge E2E', () => {
       expect(applyData.executedDeleteIds).toEqual(['d1']);
       expect(fs.existsSync(path.join(tmpUsbDir, '苹果香.mp4'))).toBe(true);
       expect(fs.existsSync(path.join(tmpUsbDir, '旧歌.mp4'))).toBe(false);
+
+      // 3. 媒体上传 + HTTP Range 206 流式播放 + 权限校验 + 删除清理闭环
+      const upUrlRes = await fetch(`${base}/api/usb-media/upload-url`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          songId: 'test-play-01',
+          fileName: '苹果香.mp4',
+          fileSize: 20,
+          contentType: 'video/mp4',
+        }),
+      });
+      expect(upUrlRes.status).toBe(200);
+      const upMeta = (await upUrlRes.json()) as { uploadUrl: string; mediaKey: string };
+      expect(upMeta.mediaKey).toBe('usb-media/test-play-01.mp4');
+
+      const putMediaRes = await fetch(upMeta.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'video/mp4' },
+        body: '0123456789abcdefghij',
+      });
+      expect(putMediaRes.status).toBe(200);
+
+      // 3a. 无口令访问播放流返回 401
+      const noAuthStream = await fetch(
+        `${base}/api/usb-media/stream?key=${encodeURIComponent(upMeta.mediaKey)}`
+      );
+      await noAuthStream.text();
+      expect(noAuthStream.status).toBe(401);
+
+      // 3b. 携带 ?pin= + Range: bytes=4-9 返回 206 Partial Content 及精准切片
+      const rangeRes = await fetch(
+        `${base}/api/usb-media/stream?key=${encodeURIComponent(upMeta.mediaKey)}&pin=mom666`,
+        { headers: { Range: 'bytes=4-9' } }
+      );
+      expect(rangeRes.status).toBe(206);
+      expect(rangeRes.headers.get('content-range')).toBe('bytes 4-9/20');
+      expect(rangeRes.headers.get('accept-ranges')).toBe('bytes');
+      expect(await rangeRes.text()).toBe('456789');
+
+      // 3c. 删除云端媒体清理空间
+      const delMediaRes = await fetch(`${base}/api/usb-media/objects`, {
+        method: 'DELETE',
+        headers,
+        body: JSON.stringify({ keys: [upMeta.mediaKey] }),
+      });
+      expect(delMediaRes.status).toBe(200);
     } finally {
       await server.close();
       fs.rmSync(tmpUsbDir, { recursive: true, force: true });

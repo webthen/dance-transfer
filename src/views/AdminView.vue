@@ -23,6 +23,7 @@ import {
   requestDownloadUrl,
   saveUsbCatalog,
   storageLimitGbRef,
+  usbMediaTotalBytesRef,
 } from '../utils/api';
 import { promptForAccessPin } from '../utils/auth-modal';
 import {
@@ -87,7 +88,8 @@ const confirmModal = ref<{
 
 const unreadVideos = computed(() => videos.value.filter((v) => !isVideoDownloaded(v)));
 const downloadedVideos = computed(() => videos.value.filter((v) => isVideoDownloaded(v)));
-const totalSizeBytes = computed(() => videos.value.reduce((acc, cur) => acc + cur.size, 0));
+const videosSizeBytes = computed(() => videos.value.reduce((acc, cur) => acc + cur.size, 0));
+const totalSizeBytes = computed(() => videosSizeBytes.value + usbMediaTotalBytesRef.value);
 
 const FREE_TIER_TOTAL_GB = 10.0; // Cloudflare R2 官方每月免费额度 10GB
 const safetyLimitGb = computed(() => storageLimitGbRef.value || 7.0);
@@ -697,7 +699,10 @@ onBeforeUnmount(() => {
               <span class="text-xs text-slate-400">({{ formatFileSizeMB(totalSizeBytes) }})</span>
             </div>
             <div class="mt-1.5 text-xs text-slate-500">
-              共 {{ videos.length }} 个视频文件
+              待拷视频 {{ videos.length }} 个 ({{ formatFileSizeMB(videosSizeBytes) }})
+              <template v-if="usbMediaTotalBytesRef > 0">
+                + U盘曲库 {{ formatFileSizeMB(usbMediaTotalBytesRef) }}
+              </template>
             </div>
           </div>
 

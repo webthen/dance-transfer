@@ -14,6 +14,7 @@ import { getStoredPin } from './storage';
 import { ref } from 'vue';
 
 export const storageLimitGbRef = ref<number>(7.0);
+export const usbMediaTotalBytesRef = ref<number>(0);
 
 export class PinCancelledError extends Error {
   constructor(message = '未输入访问口令') {
@@ -70,6 +71,14 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
       const parsed = parseFloat(limitHeader);
       if (Number.isFinite(parsed) && parsed > 0) {
         storageLimitGbRef.value = parsed;
+      }
+    }
+
+    const usbMediaBytesHeader = response.headers.get('x-usb-media-bytes');
+    if (usbMediaBytesHeader !== null) {
+      const parsedBytes = Number(usbMediaBytesHeader);
+      if (Number.isFinite(parsedBytes) && parsedBytes >= 0) {
+        usbMediaTotalBytesRef.value = parsedBytes;
       }
     }
 
@@ -203,6 +212,40 @@ export function applyLocalUsbSync(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export interface UsbMediaUploadUrlResponse {
+  uploadUrl: string;
+  mediaKey: string;
+  contentType: string;
+}
+
+export function requestUsbMediaUploadUrl(payload: {
+  songId: string;
+  fileName: string;
+  fileSize: number;
+  contentType?: string;
+}): Promise<UsbMediaUploadUrlResponse> {
+  return apiFetch<UsbMediaUploadUrlResponse>('/api/usb-media/upload-url', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteUsbMediaObjects(
+  keys: string[]
+): Promise<{ success: boolean; deletedCount: number }> {
+  return apiFetch<{ success: boolean; deletedCount: number }>('/api/usb-media/objects', {
+    method: 'DELETE',
+    body: JSON.stringify({ keys }),
+  });
+}
+
+export function buildUsbMediaStreamUrl(mediaKey: string): string {
+  const pin = getStoredPin() || '';
+  const params = new URLSearchParams({ key: mediaKey });
+  if (pin) params.set('pin', pin);
+  return `/api/usb-media/stream?${params.toString()}`;
 }
 
 /**

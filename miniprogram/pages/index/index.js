@@ -19,6 +19,7 @@ const {
   findDuplicateUsbSongs,
   formatShortTime,
   decorateSongForView,
+  buildUsbMediaStreamUrl,
   fetchUsbCatalog,
   saveUsbCatalog,
 } = require('../../utils/usb-catalog');
@@ -76,6 +77,13 @@ Page({
     usbModalNote: '',
     usbModalTags: [],
     usbModalTagsMap: {},
+
+    // U 盘视频播放弹窗
+    playerVisible: false,
+    playingSongId: '',
+    playingSongTitle: '',
+    playingSongUrl: '',
+    playingSongIndexText: '',
 
     // 流程阶段：idle | uploading | success | error
     stage: 'idle',
@@ -540,6 +548,58 @@ Page({
       return copy;
     });
     await this.persistUsbCatalog(Object.assign({}, catalog, { songs: nextSongs }), '已撤销更改');
+  },
+
+  getPlayableUsbSongs() {
+    return (this.data.filteredUsbSongs || []).filter(
+      (s) => Boolean(s.mediaKey) && s.syncStatus !== 'pending_delete'
+    );
+  },
+
+  handlePlayUsbSong(e) {
+    const id = e.currentTarget.dataset.id;
+    const list = this.getPlayableUsbSongs();
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx < 0) {
+      wx.showToast({ title: '该歌曲暂未上传可播视频', icon: 'none' });
+      return;
+    }
+    const target = list[idx];
+    this.setData({
+      playerVisible: true,
+      playingSongId: target.id,
+      playingSongTitle: target.title,
+      playingSongUrl: buildUsbMediaStreamUrl(target.mediaKey, DEFAULT_PIN),
+      playingSongIndexText: `${idx + 1}/${list.length}`,
+    });
+  },
+
+  handlePlayPrevNext(e) {
+    const step = Number(e.currentTarget.dataset.step) || 1;
+    const list = this.getPlayableUsbSongs();
+    if (list.length <= 1) return;
+    const curIdx = list.findIndex((s) => s.id === this.data.playingSongId);
+    const nextIdx = (curIdx + step + list.length) % list.length;
+    const target = list[nextIdx];
+    this.setData({
+      playingSongId: target.id,
+      playingSongTitle: target.title,
+      playingSongUrl: buildUsbMediaStreamUrl(target.mediaKey, DEFAULT_PIN),
+      playingSongIndexText: `${nextIdx + 1}/${list.length}`,
+    });
+  },
+
+  handleVideoEnded() {
+    const list = this.getPlayableUsbSongs();
+    if (list.length <= 1) return;
+    this.handlePlayPrevNext({ currentTarget: { dataset: { step: 1 } } });
+  },
+
+  handleClosePlayer() {
+    this.setData({
+      playerVisible: false,
+      playingSongUrl: '',
+    });
   },
 
   handleDeleteUsbSong(e) {

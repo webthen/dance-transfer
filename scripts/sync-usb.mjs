@@ -18,7 +18,43 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 
 const USB_CATALOG_OBJECT_KEY = 'catalog/usb-songs.json';
+const USB_MEDIA_PREFIX = 'usb-media/';
 const USB_FINGERPRINT_FILE = '.dance-usb-id.json';
+
+const MEDIA_MIME_MAP = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.webm': 'video/webm',
+  '.m4v': 'video/x-m4v',
+  '.3gp': 'video/3gpp',
+  '.flv': 'video/x-flv',
+  '.ts': 'video/mp2t',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpeg',
+  '.wmv': 'video/x-ms-wmv',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.wma': 'audio/x-ms-wma',
+  '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+};
+
+function guessMediaContentType(fileName) {
+  const dot = fileName.lastIndexOf('.');
+  const ext = dot > 0 ? fileName.slice(dot).toLowerCase() : '.mp4';
+  return MEDIA_MIME_MAP[ext] || 'video/mp4';
+}
+
+function buildUsbMediaKey(songId, fileName) {
+  const safeId = String(songId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || crypto.randomUUID();
+  const dot = fileName.lastIndexOf('.');
+  const ext = dot > 0 ? fileName.slice(dot).toLowerCase() : '.mp4';
+  return `${USB_MEDIA_PREFIX}${safeId}${ext}`;
+}
 
 const SUPPORTED_EXTS = new Set([
   '.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.3gp', '.flv', '.ts',
@@ -37,6 +73,8 @@ function parseArgs(argv) {
     pin: process.env.ACCESS_PIN || 'mom666',
     localSandbox: false,
     readOnly: false,
+    uploadMedia: false,
+    concurrency: 3,
     dryRun: false,
     yes: false,
     label: '',
@@ -48,8 +86,12 @@ function parseArgs(argv) {
     else if (token === '--url' && argv[i + 1]) args.url = argv[++i].replace(/\/+$/, '');
     else if (token === '--pin' && argv[i + 1]) args.pin = argv[++i];
     else if (token === '--label' && argv[i + 1]) args.label = argv[++i];
+    else if (token === '--concurrency' && argv[i + 1]) {
+      args.concurrency = Math.max(1, Math.min(6, Number(argv[++i]) || 3));
+    }
     else if (token === '--local-sandbox') args.localSandbox = true;
     else if (token === '--read-only' || token === '--import-only') args.readOnly = true;
+    else if (token === '--upload-media') args.uploadMedia = true;
     else if (token === '--dry-run') args.dryRun = true;
     else if (token === '--yes' || token === '-y') args.yes = true;
     else if (!token.startsWith('-') && i === 0) args.dir = token;
@@ -198,6 +240,76 @@ function saveToLocalSandbox(rootDir, catalog) {
   filtered.push(meta);
   fs.writeFileSync(indexPath, JSON.stringify(filtered, null, 2), 'utf-8');
   return nextCatalog;
+}
+
+function saveMediaFileToLocalSandbox(rootDir, mediaKey, filePath, contentType) {
+  const { dir, indexPath } = getSandboxPaths(rootDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const diskFile = `${crypto.createHash('sha1').update(mediaKey).digest('hex')}.bin`;
+  const buf = fs.readFileSync(filePath);
+  fs.writeFileSync(path.join(dir, diskFile), buf);
+
+  let items = [];
+  if (fs.existsSync(indexPath)) {
+    try {
+      items = JSON.parse(fs.readFileSync(indexPath, 'utf-8'));
+    } catch {
+      items = [];
+    }
+  }
+  const hash = crypto.createHash('md5').update(buf).digest('hex');
+  const filtered = items.filter((i) => i.key !== mediaKey);
+  filtered.push({
+    key: mediaKey,
+    fileName: path.basename(mediaKey),
+    size: buf.length,
+    uploadedAt: new Date().toISOString(),
+    etag: `"${hash}"`,
+    contentType,
+    diskFile,
+  });
+  fs.writeFileSync(indexPath, JSON.stringify(filtered, null, 2), 'utf-8');
+  return buf.length;
+}
+
+async function uploadMediaFileToRemote(baseUrl, pin, song, localFilePath) {
+  const st = fs.statSync(localFilePath);
+  const contentType = guessMediaContentType(song.fileName);
+  const initRes = await fetch(`${baseUrl}/api/usb-media/upload-url`, {
+    method: 'POST',
+    headers: {
+      'x-access-pin': pin,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      songId: song.id,
+      fileName: song.fileName,
+      fileSize: st.size,
+      contentType,
+    }),
+  });
+  const initCt = initRes.headers.get('content-type') || '';
+  if (!initRes.ok || !initCt.includes('application/json')) {
+    const text = await initRes.text();
+    throw new Error(`申请媒体上传链接失败 (HTTP ${initRes.status}): ${text.slice(0, 160)}`);
+  }
+  const { uploadUrl, mediaKey } = await initRes.json();
+
+  const fileBuf = fs.readFileSync(localFilePath);
+  const putRes = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': contentType,
+      'Content-Length': String(fileBuf.length),
+    },
+    body: fileBuf,
+  });
+  if (!putRes.ok) {
+    const text = await putRes.text().catch(() => '');
+    throw new Error(`直传 R2 失败 (HTTP ${putRes.status}): ${text.slice(0, 160)}`);
+  }
+
+  return { mediaKey, mediaContentType: contentType, mediaUploadedSize: st.size };
 }
 
 async function fetchRemoteCatalog(baseUrl, pin) {
@@ -461,15 +573,99 @@ async function main() {
     songs: nextSongs,
   };
 
-  const saved = useRemote
+  let saved = useRemote
     ? await saveRemoteCatalog(args.url, args.pin, nextDoc, catalog.version)
     : saveToLocalSandbox(rootDir, nextDoc);
 
   console.log(
-    `\n✅ 同步完成！当前曲库共 ${saved.songs.length} 首歌曲（版本 v${saved.version}，目标：${
+    `\n✅ 曲库列表同步完成！当前曲库共 ${saved.songs.length} 首歌曲（版本 v${saved.version}，目标：${
       useRemote ? args.url : '本地开发沙盒'
     }）`
   );
+
+  // 可选：增量上传 U 盘媒体文件到 R2 usb-media/ 以支持网页与小程序在线播放
+  if (args.uploadMedia) {
+    const toUpload = saved.songs.filter((song) => {
+      if (song.syncStatus === 'pending_delete' || song.syncStatus === 'manual_only') return false;
+      const localPath = safeResolve(scanned.dirPath, song.relativeDir, song.fileName);
+      if (!fs.existsSync(localPath)) return false;
+      const st = fs.statSync(localPath);
+      if (song.mediaKey && song.mediaUploadedSize === st.size) return false;
+      return true;
+    });
+
+    if (toUpload.length === 0) {
+      console.log('🎬 所有歌曲媒体均已上传至云端，无需重复上传！');
+      return;
+    }
+
+    const uploadTotalMb = (
+      toUpload.reduce((acc, s) => acc + (s.size || 0), 0) /
+      (1024 * 1024)
+    ).toFixed(1);
+    console.log(
+      `\n⬆️ 开始增量上传 ${toUpload.length} 首可播放媒体（共 ${uploadTotalMb} MB，并发数 ${args.concurrency}）...`
+    );
+
+    const updatedMap = new Map();
+    let completed = 0;
+    let failedCount = 0;
+    let cursorIdx = 0;
+
+    const worker = async () => {
+      while (cursorIdx < toUpload.length) {
+        const idx = cursorIdx++;
+        const song = toUpload[idx];
+        const localPath = safeResolve(scanned.dirPath, song.relativeDir, song.fileName);
+        const mb = ((song.size || 0) / (1024 * 1024)).toFixed(1);
+        console.log(`  [${idx + 1}/${toUpload.length}] ⬆️ 上传中：${song.fileName} (${mb} MB)...`);
+        try {
+          let meta;
+          if (useRemote) {
+            meta = await uploadMediaFileToRemote(args.url, args.pin, song, localPath);
+          } else {
+            const mediaKey = buildUsbMediaKey(song.id, song.fileName);
+            const contentType = guessMediaContentType(song.fileName);
+            const size = saveMediaFileToLocalSandbox(rootDir, mediaKey, localPath, contentType);
+            meta = { mediaKey, mediaContentType: contentType, mediaUploadedSize: size };
+          }
+          updatedMap.set(song.id, meta);
+          completed += 1;
+          console.log(`  [${idx + 1}/${toUpload.length}] ✅ 完成：${song.fileName}`);
+        } catch (err) {
+          failedCount += 1;
+          console.error(
+            `  [${idx + 1}/${toUpload.length}] ❌ 失败：${song.fileName} -> ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(args.concurrency, toUpload.length) }, () => worker());
+    await Promise.all(workers);
+
+    if (updatedMap.size > 0) {
+      const mergedSongs = saved.songs.map((s) => {
+        const m = updatedMap.get(s.id);
+        return m ? { ...s, ...m, updatedAt: new Date().toISOString() } : s;
+      });
+      const updatedDoc = {
+        ...saved,
+        songs: mergedSongs,
+        updatedAt: new Date().toISOString(),
+      };
+      saved = useRemote
+        ? await saveRemoteCatalog(args.url, args.pin, updatedDoc, saved.version)
+        : saveToLocalSandbox(rootDir, updatedDoc);
+
+      const playableCount = saved.songs.filter((s) => Boolean(s.mediaKey)).length;
+      console.log(
+        `\n🎬 媒体上传完成！本次成功 ${completed} 首${failedCount > 0 ? `，失败 ${failedCount} 首` : ''}；当前共 ${playableCount}/${saved.songs.length} 首支持在线播放（版本 v${saved.version}）`
+      );
+    }
+  }
 }
 
 main().catch((err) => {

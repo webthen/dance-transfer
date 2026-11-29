@@ -194,6 +194,13 @@ function saveUsbCatalog(catalog, expectedVersion, pin) {
   });
 }
 
+function buildUsbMediaStreamUrl(mediaKey, pin) {
+  if (!mediaKey) return '';
+  const accessPin = String(pin || getDefaultPin() || '').trim();
+  const base = getBaseUrl();
+  return `${base}/api/usb-media/stream?key=${encodeURIComponent(mediaKey)}&pin=${encodeURIComponent(accessPin)}`;
+}
+
 module.exports = {
   QUICK_SONG_TAGS,
   stripFileExtension,
@@ -204,6 +211,7 @@ module.exports = {
   findDuplicateUsbSongs,
   formatShortTime,
   decorateSongForView,
+  buildUsbMediaStreamUrl,
   fetchUsbCatalog,
   saveUsbCatalog,
 };

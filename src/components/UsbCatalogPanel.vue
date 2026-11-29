@@ -9,6 +9,7 @@ import {
   countPendingOps,
   extractMediaExtension,
   generateSongId,
+  guessMediaContentType,
   sanitizeUsbFileName,
   stripFileExtension,
   type ScannedUsbFile,
@@ -17,14 +18,18 @@ import {
   type UsbSongItem,
   type UsbSyncPlan,
 } from '../../shared/usb-catalog';
+import MediaPlayerModal from './MediaPlayerModal.vue';
 import {
   CatalogConflictError,
   PinCancelledError,
   applyLocalUsbSync,
+  deleteUsbMediaObjects,
   fetchLocalUsbStatus,
   requestDownloadUrl,
+  requestUsbMediaUploadUrl,
   saveUsbCatalog,
   scanLocalUsb,
+  uploadVideoDirectToR2,
 } from '../utils/api';
 import {
   deleteFileInDirectory,
@@ -78,6 +83,13 @@ const statusFilter = ref<'all' | 'synced' | 'pending' | 'manual_only'>('all');
 const sortBy = ref<'modified' | 'title' | 'size'>('modified');
 
 const fallbackFileInputRef = ref<HTMLInputElement | null>(null);
+const singleMediaUploadInputRef = ref<HTMLInputElement | null>(null);
+const uploadingMediaSongId = ref('');
+const uploadingMediaPercent = ref(0);
+
+// 播放器状态
+const playerVisible = ref(false);
+const playingSongId = ref('');
 
 // 新增歌曲弹窗
 const addModal = ref({
@@ -150,6 +162,91 @@ const syncModal = ref<{
 });
 
 const pendingCount = computed(() => countPendingOps(props.catalog.songs));
+const playableSongs = computed(() =>
+  filteredSongs.value.filter((s) => Boolean(s.mediaKey) && s.syncStatus !== 'pending_delete')
+);
+const totalPlayableCount = computed(
+  () => props.catalog.songs.filter((s) => Boolean(s.mediaKey)).length
+);
+
+function openPlayerForSong(song: UsbSongItem) {
+  if (!song.mediaKey) {
+    emit('toast', '⚠️ 该歌曲尚未上传云端媒体，请先点右侧「上传媒体」或运行同步上传');
+    return;
+  }
+  playingSongId.value = song.id;
+  playerVisible.value = true;
+}
+
+function triggerSingleSongMediaUpload(song: UsbSongItem) {
+  if (uploadingMediaSongId.value) return;
+  uploadingMediaSongId.value = song.id;
+  uploadingMediaPercent.value = 0;
+  if (singleMediaUploadInputRef.value) {
+    singleMediaUploadInputRef.value.value = '';
+    singleMediaUploadInputRef.value.click();
+  }
+}
+
+async function handleSingleSongMediaSelected(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  const songId = uploadingMediaSongId.value;
+  if (!file || !songId) {
+    uploadingMediaSongId.value = '';
+    return;
+  }
+  const targetSong = props.catalog.songs.find((s) => s.id === songId);
+  if (!targetSong) {
+    uploadingMediaSongId.value = '';
+    return;
+  }
+
+  try {
+    const contentType = file.type?.trim() || guessMediaContentType(file.name || targetSong.fileName);
+    const { uploadUrl, mediaKey } = await requestUsbMediaUploadUrl({
+      songId: targetSong.id,
+      fileName: targetSong.fileName || file.name,
+      fileSize: file.size,
+      contentType,
+    });
+
+    const uploader = uploadVideoDirectToR2({
+      uploadUrl,
+      file,
+      contentType,
+      onProgress: (percent) => {
+        uploadingMediaPercent.value = percent;
+      },
+    });
+    await uploader.promise;
+
+    const now = new Date().toISOString();
+    const nextSongs = props.catalog.songs.map((s) =>
+      s.id === targetSong.id
+        ? {
+            ...s,
+            size: s.size || file.size,
+            mediaKey,
+            mediaContentType: contentType,
+            mediaUploadedSize: file.size,
+            updatedAt: now,
+          }
+        : s
+    );
+    await persistCatalog(
+      { ...props.catalog, songs: nextSongs },
+      `✅ 《${targetSong.title}》媒体已上传，现在可直接在线播放！`
+    );
+  } catch (err) {
+    if (!(err instanceof PinCancelledError)) {
+      emit('toast', `⚠️ 上传媒体失败：${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  } finally {
+    uploadingMediaSongId.value = '';
+    uploadingMediaPercent.value = 0;
+  }
+}
 
 const totalSizeBytes = computed(() =>
   props.catalog.songs
@@ -882,7 +979,12 @@ async function handleConfirmDeleteSong() {
       { ...props.catalog, songs: nextSongs },
       `🗑️ 已从曲库清单移除「${song.title}」`
     );
-    if (ok) deleteModal.value.visible = false;
+    if (ok) {
+      if (song.mediaKey) {
+        deleteUsbMediaObjects([song.mediaKey]).catch(() => {});
+      }
+      deleteModal.value.visible = false;
+    }
     return;
   }
 
@@ -938,7 +1040,12 @@ async function handleConfirmDeleteSong() {
     { ...props.catalog, songs: nextSongs },
     `🗑️ 已从 U 盘物理删除并移出曲库：${song.fileName}`
   );
-  if (ok) deleteModal.value.visible = false;
+  if (ok) {
+    if (song.mediaKey) {
+      deleteUsbMediaObjects([song.mediaKey]).catch(() => {});
+    }
+    deleteModal.value.visible = false;
+  }
 }
 
 onMounted(async () => {
@@ -993,6 +1100,9 @@ onMounted(async () => {
         <div class="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm">
           <div class="rounded-xl bg-slate-100 px-3 py-1.5 font-semibold text-slate-700">
             共 <strong class="font-extrabold text-slate-900">{{ catalog.songs.length }}</strong> 首
+          </div>
+          <div class="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 font-bold text-emerald-800">
+            ▶️ 可播放 {{ totalPlayableCount }}/{{ catalog.songs.length }}
           </div>
           <div class="rounded-xl bg-slate-100 px-3 py-1.5 font-semibold text-slate-700 tabular-nums">
             {{ formatFileSizeMB(totalSizeBytes) }}
@@ -1287,7 +1397,31 @@ onMounted(async () => {
           </div>
 
           <!-- 右侧操作按钮 -->
-          <div class="flex shrink-0 items-center gap-2 pl-8 sm:pl-0">
+          <div class="flex shrink-0 flex-wrap items-center gap-2 pl-8 sm:pl-0">
+            <button
+              v-if="song.mediaKey && song.syncStatus !== 'pending_delete'"
+              type="button"
+              @click="openPlayerForSong(song)"
+              class="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-700 transition"
+            >
+              ▶️ 播放
+            </button>
+
+            <button
+              v-else-if="song.syncStatus !== 'pending_delete'"
+              type="button"
+              @click="triggerSingleSongMediaUpload(song)"
+              :disabled="Boolean(uploadingMediaSongId)"
+              class="rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50 transition"
+              title="上传该歌曲对应的 mp4/mp3 文件到云端，上传后即可在线播放"
+            >
+              {{
+                uploadingMediaSongId === song.id
+                  ? `上传中 ${uploadingMediaPercent}%`
+                  : '☁️ 上传可播'
+              }}
+            </button>
+
             <button
               v-if="song.syncStatus === 'pending_rename' || song.syncStatus === 'pending_delete'"
               type="button"
@@ -1888,5 +2022,22 @@ onMounted(async () => {
         </div>
       </div>
     </Teleport>
+    <!-- 单曲媒体文件选择器（隐藏） -->
+    <input
+      ref="singleMediaUploadInputRef"
+      type="file"
+      accept="video/*,audio/*,.mp4,.mp3,.mov,.avi,.mkv,.wma,.wav,.flac"
+      class="hidden"
+      @change="handleSingleSongMediaSelected"
+    />
+
+    <!-- 在线视频/音频播放弹窗 -->
+    <MediaPlayerModal
+      :visible="playerVisible"
+      :playlist="playableSongs"
+      :current-song-id="playingSongId"
+      @close="playerVisible = false"
+      @select="(id) => (playingSongId = id)"
+    />
   </div>
 </template>

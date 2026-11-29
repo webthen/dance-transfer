@@ -6,6 +6,7 @@ import {
   isValidVideoObjectKey,
   type VideoItem,
 } from '../../shared/dance';
+import { USB_MEDIA_PREFIX } from '../../shared/usb-catalog';
 
 function resolveObjectFileName(obj: R2Object): string {
   const metaName = obj.customMetadata?.fileName;
@@ -22,7 +23,10 @@ function resolveObjectFileName(obj: R2Object): string {
 export const onRequestGet: PagesFunction<Env> = async (context) => {
   const { env } = context;
 
-  const objects = await listAllObjectsByPrefix(env.BUCKET, VIDEO_PREFIX);
+  const [objects, usbMediaObjects] = await Promise.all([
+    listAllObjectsByPrefix(env.BUCKET, VIDEO_PREFIX),
+    listAllObjectsByPrefix(env.BUCKET, USB_MEDIA_PREFIX),
+  ]);
 
   const videos: VideoItem[] = objects
     .filter((obj) => isValidVideoObjectKey(obj.key))
@@ -35,10 +39,12 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     }))
     .sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
 
+  const usbMediaTotalBytes = usbMediaObjects.reduce((acc, obj) => acc + (obj.size || 0), 0);
   const maxStorageGb = Number(env.MAX_TOTAL_STORAGE_GB) > 0 ? Number(env.MAX_TOTAL_STORAGE_GB) : 7.0;
 
   return jsonResponse(videos, 200, {
     'x-storage-limit-gb': String(maxStorageGb),
+    'x-usb-media-bytes': String(usbMediaTotalBytes),
   });
 };
 

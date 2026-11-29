@@ -119,6 +119,14 @@
 
           <view class="usb-card-actions">
             <view
+              wx:if="{{item.mediaKey && item.syncStatus !== 'pending_delete'}}"
+              class="usb-act-btn usb-act-play"
+              data-id="{{item.id}}"
+              bindtap="handlePlayUsbSong"
+            >
+              ▶️ 播放
+            </view>
+            <view
               wx:if="{{item.syncStatus === 'pending_rename' || item.syncStatus === 'pending_delete'}}"
               class="usb-act-btn usb-act-revert"
               data-id="{{item.id}}"
@@ -293,6 +301,34 @@
         </view>
       </block>
     </block>
+  </view>
+
+  <!-- U 盘视频播放弹窗 -->
+  <view wx:if="{{playerVisible}}" class="modal-mask">
+    <view class="player-box">
+      <view class="player-head">
+        <view class="player-title-wrap">
+          <view class="player-sub">🎵 正在播放 ({{playingSongIndexText}})</view>
+          <view class="player-title">{{playingSongTitle}}</view>
+        </view>
+        <view class="player-close-x" bindtap="handleClosePlayer">✕</view>
+      </view>
+      <video
+        wx:if="{{playingSongUrl}}"
+        class="player-video"
+        src="{{playingSongUrl}}"
+        autoplay="{{true}}"
+        controls="{{true}}"
+        show-fullscreen-btn="{{true}}"
+        enable-progress-gesture="{{true}}"
+        bindended="handleVideoEnded"
+      />
+      <view class="player-controls">
+        <view class="player-ctrl-btn" data-step="-1" bindtap="handlePlayPrevNext">⏮ 上一首</view>
+        <view class="player-ctrl-btn player-ctrl-next" data-step="1" bindtap="handlePlayPrevNext">下一首 ⏭</view>
+        <view class="player-ctrl-btn" bindtap="handleClosePlayer">关闭</view>
+      </view>
+    </view>
   </view>
 
   <!-- U 盘歌曲新增 / 编辑弹窗 -->
